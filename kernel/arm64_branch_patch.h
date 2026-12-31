@@ -36,7 +36,7 @@
 #define FV_VENEER_INSNS         6U
 #define FV_VENEER_BYTES         (FV_VENEER_INSNS * sizeof(uint32_t))
 #define FV_VENEER_SLOT_STRIDE   32U
-#define FV_MAX_VENEER_SLOTS     10U
+#define FV_MAX_VENEER_SLOTS     16U
 
 #define FV_BL_MAX_DELTA         ((ptrdiff_t)((1L << 25) * (long)sizeof(uint32_t)))
 

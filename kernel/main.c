@@ -644,12 +644,13 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 		return !strstarts(sym, "do_sys_open");
 
 	case FV_SLOT_DO_SYS_OPENAT2:
-		return !strstarts(sym, "do_sys_openat2");
+		return !strstarts(sym, "do_sys_open");
 
 	case FV_SLOT_DO_FILP_OPEN:
 		if (strstarts(sym, "filp_open") ||
 		    strstarts(sym, "file_open_root") ||
 		    strstarts(sym, "do_filp_open") ||
+		    strstarts(sym, "do_sys_open") ||
 		    strstarts(sym, "kernel_read_file"))
 			return false;
 		return true;
@@ -1081,6 +1082,7 @@ static int __init fuseveil_init(void)
 	int ret;
 
 	BUILD_BUG_ON(sizeof(FV_CTL_MAGIC_PATH) - 1 != FV_CTL_MAGIC_PATH_LEN);
+	BUILD_BUG_ON(FV_SLOT_COUNT > FV_MAX_VENEER_SLOTS);
 
 	ret = fv_bootstrap_symbols();
 	if (ret)

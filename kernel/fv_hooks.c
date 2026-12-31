@@ -1111,20 +1111,24 @@ static long fv_hook_do_mkdirat_impl(int dfd, const char __user *pathname, umode_
 	int interest = fv_check_uid_interest(uid, &mut_guard);
 
 	if (unlikely(interest >= 1 && mut_guard)) {
-		char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+		if (interest == 1 && !fv_user_path_maybe_non_ascii(pathname))
+			return fv_orig_do_mkdirat(dfd, pathname, mode);
+		{
+			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
 
-		if (kbuf) {
-			if (fv_copy_user_path(pathname, kbuf, FV_MAX_PATH_LEN) == 0 &&
-			    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
-				enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
+			if (kbuf) {
+				if (fv_copy_user_path(pathname, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
+					enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
 
-				if (res != FV_MATCH_NONE) {
-					kfree(kbuf);
-					atomic64_inc(&fv_stat_mutation);
-					return (res == FV_MATCH_EXACT) ? -EACCES : -ENOENT;
+					if (res != FV_MATCH_NONE) {
+						kfree(kbuf);
+						atomic64_inc(&fv_stat_mutation);
+						return (res == FV_MATCH_EXACT) ? -EACCES : -ENOENT;
+					}
 				}
+				kfree(kbuf);
 			}
-			kfree(kbuf);
 		}
 	}
 	return fv_orig_do_mkdirat(dfd, pathname, mode);
@@ -1148,20 +1152,24 @@ static long fv_hook_do_mknodat_impl(int dfd, const char __user *filename,
 	int interest = fv_check_uid_interest(uid, &mut_guard);
 
 	if (unlikely(interest >= 1 && mut_guard)) {
-		char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+		if (interest == 1 && !fv_user_path_maybe_non_ascii(filename))
+			return fv_orig_do_mknodat(dfd, filename, mode, dev);
+		{
+			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
 
-		if (kbuf) {
-			if (fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) == 0 &&
-			    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
-				enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
+			if (kbuf) {
+				if (fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
+					enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
 
-				if (res != FV_MATCH_NONE) {
-					kfree(kbuf);
-					atomic64_inc(&fv_stat_mutation);
-					return (res == FV_MATCH_EXACT) ? -EPERM : -ENOENT;
+					if (res != FV_MATCH_NONE) {
+						kfree(kbuf);
+						atomic64_inc(&fv_stat_mutation);
+						return (res == FV_MATCH_EXACT) ? -EPERM : -ENOENT;
+					}
 				}
+				kfree(kbuf);
 			}
-			kfree(kbuf);
 		}
 	}
 	return fv_orig_do_mknodat(dfd, filename, mode, dev);
@@ -1187,24 +1195,30 @@ static int fv_hook_do_renameat2_impl(int olddfd, const char __user *oldname,
 	int interest = fv_check_uid_interest(uid, &mut_guard);
 
 	if (unlikely(interest >= 1 && mut_guard)) {
-		char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+		if (interest == 1 &&
+		    !fv_user_path_maybe_non_ascii(oldname) &&
+		    !fv_user_path_maybe_non_ascii(newname))
+			return fv_orig_do_renameat2(olddfd, oldname, newdfd, newname, flags);
+		{
+			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
 
-		if (kbuf) {
-			if (fv_copy_user_path(oldname, kbuf, FV_MAX_PATH_LEN) == 0 &&
-			    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
-			    fv_classify_raw_at(uid, olddfd, kbuf) != FV_MATCH_NONE) {
+			if (kbuf) {
+				if (fv_copy_user_path(oldname, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
+				    fv_classify_raw_at(uid, olddfd, kbuf) != FV_MATCH_NONE) {
+					kfree(kbuf);
+					atomic64_inc(&fv_stat_mutation);
+					return -ENOENT;
+				}
+				if (fv_copy_user_path(newname, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
+				    fv_classify_raw_at(uid, newdfd, kbuf) != FV_MATCH_NONE) {
+					kfree(kbuf);
+					atomic64_inc(&fv_stat_mutation);
+					return -ENOENT;
+				}
 				kfree(kbuf);
-				atomic64_inc(&fv_stat_mutation);
-				return -ENOENT;
 			}
-			if (fv_copy_user_path(newname, kbuf, FV_MAX_PATH_LEN) == 0 &&
-			    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
-			    fv_classify_raw_at(uid, newdfd, kbuf) != FV_MATCH_NONE) {
-				kfree(kbuf);
-				atomic64_inc(&fv_stat_mutation);
-				return -ENOENT;
-			}
-			kfree(kbuf);
 		}
 	}
 	return fv_orig_do_renameat2(olddfd, oldname, newdfd, newname, flags);
