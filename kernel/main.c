@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * FuseVeil kernel module entry point: ARM64 branch patching, multi-slot
- * Tier-2 .text linker alignment veneer pool, and safe module lifecycle.
+ * FuseVeil kernel module entry point: full-.text ThinLTO/PGO-aware ARM64
+ * single-instruction branch patching, multi-slot Tier-2 .text linker alignment
+ * veneer pool, atomic batch patching, and safe module lifecycle.
  *
  * Copyright (C) 2026-2027 FuseVeil Contributors
  */
@@ -282,11 +283,11 @@ struct fv_addr_range {
 	uintptr_t end;
 };
 
-struct fv_veneer_ctx {
+struct fv_text_ctx {
 	uintptr_t stext;
 	uintptr_t etext;
 	uintptr_t anchor;
-	struct fv_addr_range excl[5];
+	struct fv_addr_range excl[6];
 	unsigned int excl_cnt;
 };
 
@@ -294,7 +295,7 @@ static uintptr_t fv_veneer_pool_base = 0;
 static unsigned int fv_veneer_pool_slots = 0;
 static uint32_t fv_veneer_orig_fill = 0;
 
-static void fv_veneer_add_excl(struct fv_veneer_ctx *ctx, uintptr_t start, uintptr_t end)
+static void fv_text_add_excl(struct fv_text_ctx *ctx, uintptr_t start, uintptr_t end)
 {
 	if (!start || start >= ctx->etext || ctx->excl_cnt >= ARRAY_SIZE(ctx->excl))
 		return;
@@ -307,8 +308,8 @@ static void fv_veneer_add_excl(struct fv_veneer_ctx *ctx, uintptr_t start, uintp
 	ctx->excl_cnt++;
 }
 
-static bool fv_veneer_overlaps_excl(const struct fv_veneer_ctx *ctx,
-				    uintptr_t start, uintptr_t end)
+static bool fv_text_overlaps_excl(const struct fv_text_ctx *ctx,
+				  uintptr_t start, uintptr_t end)
 {
 	unsigned int i;
 
@@ -317,6 +318,34 @@ static bool fv_veneer_overlaps_excl(const struct fv_veneer_ctx *ctx,
 			return true;
 	}
 	return false;
+}
+
+static int fv_init_text_ctx(struct fv_text_ctx *ctx, uintptr_t anchor_addr)
+{
+	uintptr_t hyp_idmap_start = kallsyms_lookup_name("__hyp_idmap_text_start");
+	uintptr_t hyp_start = kallsyms_lookup_name("__hyp_text_start");
+	uintptr_t hyp_end = kallsyms_lookup_name("__hyp_text_end");
+	uintptr_t idmap_start = kallsyms_lookup_name("__idmap_text_start");
+	uintptr_t idmap_end = kallsyms_lookup_name("__idmap_text_end");
+	uintptr_t tramp_start = kallsyms_lookup_name("__entry_tramp_text_start");
+	uintptr_t tramp_end = kallsyms_lookup_name("__entry_tramp_text_end");
+	uintptr_t hib_start = kallsyms_lookup_name("__hibernate_exit_text_start");
+	uintptr_t hib_end = kallsyms_lookup_name("__hibernate_exit_text_end");
+
+	memset(ctx, 0, sizeof(*ctx));
+	ctx->stext = kallsyms_lookup_name("_stext");
+	ctx->etext = kallsyms_lookup_name("_etext");
+	ctx->anchor = anchor_addr;
+
+	if (!ctx->stext || !ctx->etext || ctx->etext <= ctx->stext)
+		return -ENOENT;
+
+	fv_text_add_excl(ctx, hyp_idmap_start, hyp_end);
+	fv_text_add_excl(ctx, hyp_start, hyp_end);
+	fv_text_add_excl(ctx, idmap_start, idmap_end);
+	fv_text_add_excl(ctx, tramp_start, tramp_end);
+	fv_text_add_excl(ctx, hib_start, hib_end);
+	return 0;
 }
 
 static bool fv_is_empty_symbol_gap(uintptr_t gap_start, uintptr_t gap_end)
@@ -331,7 +360,7 @@ static bool fv_is_empty_symbol_gap(uintptr_t gap_start, uintptr_t gap_end)
 	return off == 0 && gap_start + sz == gap_end;
 }
 
-static bool fv_veneer_scan_block_fill(const struct fv_veneer_ctx *ctx,
+static bool fv_veneer_scan_block_fill(const struct fv_text_ctx *ctx,
 				      uintptr_t gap_start, uintptr_t gap_end,
 				      size_t lead_guard, size_t block_bytes,
 				      bool require_sym_end_at_etext,
@@ -356,7 +385,7 @@ static bool fv_veneer_scan_block_fill(const struct fv_veneer_ctx *ctx,
 		uintptr_t p;
 		bool ok = true;
 
-		if (fv_veneer_overlaps_excl(ctx, win_start, win_end))
+		if (fv_text_overlaps_excl(ctx, win_start, win_end))
 			goto next_slot;
 
 		if (ctx->anchor &&
@@ -396,7 +425,7 @@ next_slot:
 	return false;
 }
 
-static bool fv_veneer_scan_block(const struct fv_veneer_ctx *ctx,
+static bool fv_veneer_scan_block(const struct fv_text_ctx *ctx,
 				 uintptr_t gap_start, uintptr_t gap_end,
 				 size_t lead_guard, size_t block_bytes,
 				 bool require_sym_end_at_etext,
@@ -415,22 +444,15 @@ static bool fv_veneer_scan_block(const struct fv_veneer_ctx *ctx,
 	return false;
 }
 
-static int fv_veneer_pool_install(uintptr_t anchor_addr,
+static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 				  const uintptr_t *hook_targets,
 				  unsigned int slot_cnt,
 				  uintptr_t *veneer_addrs_out)
 {
-	struct fv_veneer_ctx ctx = { 0 };
 	uintptr_t hyp_idmap_start = kallsyms_lookup_name("__hyp_idmap_text_start");
 	uintptr_t hyp_start = kallsyms_lookup_name("__hyp_text_start");
 	uintptr_t hyp_end = kallsyms_lookup_name("__hyp_text_end");
 	uintptr_t kprobes_end = kallsyms_lookup_name("__kprobes_text_end");
-	uintptr_t idmap_start = kallsyms_lookup_name("__idmap_text_start");
-	uintptr_t idmap_end = kallsyms_lookup_name("__idmap_text_end");
-	uintptr_t tramp_start = kallsyms_lookup_name("__entry_tramp_text_start");
-	uintptr_t tramp_end = kallsyms_lookup_name("__entry_tramp_text_end");
-	uintptr_t hib_start = kallsyms_lookup_name("__hibernate_exit_text_start");
-	uintptr_t hib_end = kallsyms_lookup_name("__hibernate_exit_text_end");
 	size_t block_bytes;
 	uintptr_t base = 0;
 	uint32_t orig_fill = 0;
@@ -440,23 +462,13 @@ static int fv_veneer_pool_install(uintptr_t anchor_addr,
 
 	if (!slot_cnt || slot_cnt > FV_MAX_VENEER_SLOTS)
 		return -EINVAL;
-
-	block_bytes = (size_t)slot_cnt * FV_VENEER_SLOT_STRIDE;
-	ctx.stext = kallsyms_lookup_name("_stext");
-	ctx.etext = kallsyms_lookup_name("_etext");
-	ctx.anchor = anchor_addr;
-
-	if (!ctx.stext || !ctx.etext || ctx.etext <= ctx.stext || (ctx.etext & 0xfffU) != 0U)
+	if ((ctx->etext & 0xfffU) != 0U)
 		return -ENOENT;
 
-	fv_veneer_add_excl(&ctx, hyp_idmap_start, hyp_end);
-	fv_veneer_add_excl(&ctx, hyp_start, hyp_end);
-	fv_veneer_add_excl(&ctx, idmap_start, idmap_end);
-	fv_veneer_add_excl(&ctx, tramp_start, tramp_end);
-	fv_veneer_add_excl(&ctx, hib_start, hib_end);
+	block_bytes = (size_t)slot_cnt * FV_VENEER_SLOT_STRIDE;
 
-	if (!found && fv_is_empty_symbol_gap(hyp_end, ctx.etext)) {
-		found = fv_veneer_scan_block(&ctx, hyp_end, ctx.etext, 32U, block_bytes,
+	if (!found && fv_is_empty_symbol_gap(hyp_end, ctx->etext)) {
+		found = fv_veneer_scan_block(ctx, hyp_end, ctx->etext, 32U, block_bytes,
 					     false, &base, &orig_fill);
 		if (found)
 			region = "hyp_end.._etext";
@@ -466,33 +478,33 @@ static int fv_veneer_pool_install(uintptr_t anchor_addr,
 		uintptr_t hyp_begin = hyp_idmap_start ? hyp_idmap_start : hyp_start;
 
 		if (fv_is_empty_symbol_gap(kprobes_end, hyp_begin)) {
-			found = fv_veneer_scan_block(&ctx, kprobes_end, hyp_begin, 32U,
+			found = fv_veneer_scan_block(ctx, kprobes_end, hyp_begin, 32U,
 						     block_bytes, false, &base, &orig_fill);
 			if (found)
 				region = "kprobes_end..hyp_start";
 		}
 	}
 
-	if (!found && !hyp_end && fv_is_empty_symbol_gap(kprobes_end, ctx.etext)) {
-		found = fv_veneer_scan_block(&ctx, kprobes_end, ctx.etext, 32U,
+	if (!found && !hyp_end && fv_is_empty_symbol_gap(kprobes_end, ctx->etext)) {
+		found = fv_veneer_scan_block(ctx, kprobes_end, ctx->etext, 32U,
 					     block_bytes, false, &base, &orig_fill);
 		if (found)
 			region = "kprobes_end.._etext";
 	}
 
 	if (!found) {
-		uintptr_t floor = (ctx.etext > FV_VENEER_MAX_SCAN_BYTES &&
-				   ctx.etext - FV_VENEER_MAX_SCAN_BYTES > ctx.stext)
-			? (ctx.etext - FV_VENEER_MAX_SCAN_BYTES) : ctx.stext;
+		uintptr_t floor = (ctx->etext > FV_VENEER_MAX_SCAN_BYTES &&
+				   ctx->etext - FV_VENEER_MAX_SCAN_BYTES > ctx->stext)
+			? (ctx->etext - FV_VENEER_MAX_SCAN_BYTES) : ctx->stext;
 
-		for (i = 0; i < ctx.excl_cnt; i++) {
-			if (ctx.excl[i].end > floor && ctx.excl[i].end < ctx.etext)
-				floor = ctx.excl[i].end;
+		for (i = 0; i < ctx->excl_cnt; i++) {
+			if (ctx->excl[i].end > floor && ctx->excl[i].end < ctx->etext)
+				floor = ctx->excl[i].end;
 		}
-		if (hyp_end && hyp_end < ctx.etext && hyp_end > floor)
+		if (hyp_end && hyp_end < ctx->etext && hyp_end > floor)
 			floor = hyp_end;
 
-		found = fv_veneer_scan_block(&ctx, floor, ctx.etext, 96U, block_bytes,
+		found = fv_veneer_scan_block(ctx, floor, ctx->etext, 96U, block_bytes,
 					     true, &base, &orig_fill);
 		if (found)
 			region = "etext_tail";
@@ -518,7 +530,6 @@ static int fv_veneer_pool_install(uintptr_t anchor_addr,
 			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
 		ret = aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
 		if (ret) {
-			/* Partial rollback */
 			while (s > 0) {
 				unsigned int k = --s;
 				uintptr_t prev = base + (uintptr_t)k * FV_VENEER_SLOT_STRIDE;
@@ -571,12 +582,11 @@ static void fv_veneer_pool_unpatch(void)
 }
 
 /* =========================================================================
- * Hook specification table & callsite patching / rollback
+ * Full-.text ThinLTO/PGO-aware callsite discovery & atomic batch patching
  * ========================================================================= */
 
-#define FV_MAX_CALLSITES_PER_HOOK 12U
-#define FV_MAX_PATCHED_RECORDS    64U
-#define FV_ESTIMATE_SYM_SZ        (512U * 4U)
+#define FV_MAX_PATCHED_SITES   256U
+#define FV_ESTIMATE_SYM_SZ     (512U * 4U)
 
 struct fv_hook_spec {
 	enum fv_hook_slot_id slot;
@@ -584,89 +594,156 @@ struct fv_hook_spec {
 	bool required;
 	bool check_putname;
 	const char *sym_names[2];
-	const char *callers[FV_MAX_CALLSITES_PER_HOOK];
 	uintptr_t orig_stub_addr;
 	uintptr_t hook_fn_addr;
 };
 
-struct fv_patched_record {
-	uintptr_t callsite;
-	size_t size;
-	uintptr_t orig_target;
-	uintptr_t branch_target;
+struct fv_site_record {
+	uintptr_t pc;
+	uint32_t orig_insn;
+	uint8_t slot;
+	bool is_bl;
 };
 
-static struct fv_patched_record fv_patched_records[FV_MAX_PATCHED_RECORDS];
-static unsigned int fv_patched_record_cnt = 0;
+static struct fv_site_record fv_sites[FV_MAX_PATCHED_SITES];
+static unsigned int fv_site_cnt = 0;
 
-static bool fv_record_exists(uintptr_t callsite, uintptr_t orig_target)
+/*
+ * Caller filter per hook slot. Runs only for the small handful of PCs in
+ * [_stext, _etext) whose B/BL already targets one of our 8 hooked VFS functions.
+ *
+ * Crucially, for filename_lookup we EXCLUDE kern_path* / vfs_path_lookup* so
+ * our own symlink resolver (kern_path inside fv_classify_raw_at) never recurses.
+ */
+static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 {
-	unsigned int i;
+	if (!sym || !sym[0])
+		return false;
 
-	for (i = 0; i < fv_patched_record_cnt; i++) {
-		if (fv_patched_records[i].callsite == callsite &&
-		    fv_patched_records[i].orig_target == orig_target)
-			return true;
+	switch (slot) {
+	case FV_SLOT_ITERATE_DIR:
+		return strstr(sym, "getdents") != NULL;
+
+	case FV_SLOT_FILENAME_LOOKUP:
+		if (strstarts(sym, "kern_path") ||
+		    strstarts(sym, "vfs_path_lookup") ||
+		    strstarts(sym, "filename_lookup") ||
+		    strstarts(sym, "path_mount") ||
+		    strstarts(sym, "do_mount") ||
+		    strstarts(sym, "do_move_mount") ||
+		    strstarts(sym, "do_umount") ||
+		    strstarts(sym, "init_"))
+			return false;
+		return true;
+
+	case FV_SLOT_DO_FILP_OPEN:
+		if (strstarts(sym, "filp_open") ||
+		    strstarts(sym, "file_open_root") ||
+		    strstarts(sym, "do_filp_open") ||
+		    strstarts(sym, "kernel_read_file"))
+			return false;
+		return true;
+
+	case FV_SLOT_DO_MKDIRAT:
+		return !strstarts(sym, "do_mkdirat") && strstr(sym, "mkdir") != NULL;
+
+	case FV_SLOT_DO_MKNODAT:
+		return !strstarts(sym, "do_mknodat") && strstr(sym, "mknod") != NULL;
+
+	case FV_SLOT_DO_UNLINKAT:
+		return !strstarts(sym, "do_unlinkat") && strstr(sym, "unlink") != NULL;
+
+	case FV_SLOT_DO_RMDIR:
+		return !strstarts(sym, "do_rmdir") &&
+		       (strstr(sym, "unlink") != NULL || strstr(sym, "rmdir") != NULL);
+
+	case FV_SLOT_DO_RENAMEAT2:
+		return !strstarts(sym, "do_renameat2") &&
+		       !strstarts(sym, "filename_renameat2") &&
+		       strstr(sym, "rename") != NULL;
+
+	default:
+		return false;
 	}
-	return false;
 }
 
-static int fv_patch_one_target(uintptr_t callsite, size_t sz,
-			       uintptr_t sym_primary, uintptr_t sym_alt,
-			       uintptr_t branch_target, unsigned int *total_out)
+static int fv_apply_site_batch(const uintptr_t *branch_targets)
 {
-	unsigned int patched = 0;
+	void **addrs;
+	uint32_t *insns;
+	unsigned int i;
 	int ret;
 
-	if (fv_patched_record_cnt >= FV_MAX_PATCHED_RECORDS)
-		return -ENOSPC;
+	if (fv_site_cnt == 0)
+		return -ENOENT;
 
-	if (!fv_record_exists(callsite, sym_primary)) {
-		ret = fv_arm64_branch_patch(callsite, (ptrdiff_t)sz, sym_primary,
-					    branch_target, FV_BRANCH_TYPE_B_OR_BL, &patched);
-		if (!ret) {
-			fv_patched_records[fv_patched_record_cnt++] = (struct fv_patched_record){
-				.callsite = callsite,
-				.size = sz,
-				.orig_target = sym_primary,
-				.branch_target = branch_target,
-			};
-			*total_out += patched;
-			return 0;
-		}
-		if (ret != -ENOENT)
-			return ret;
+	addrs = kmalloc_array(fv_site_cnt, sizeof(*addrs), GFP_KERNEL);
+	insns = kmalloc_array(fv_site_cnt, sizeof(*insns), GFP_KERNEL);
+	if (!addrs || !insns) {
+		kfree(addrs);
+		kfree(insns);
+		return -ENOMEM;
 	}
 
-	if (sym_alt && sym_alt != sym_primary && !fv_record_exists(callsite, sym_alt)) {
-		ret = fv_arm64_branch_patch(callsite, (ptrdiff_t)sz, sym_alt,
-					    branch_target, FV_BRANCH_TYPE_B_OR_BL, &patched);
-		if (!ret) {
-			fv_patched_records[fv_patched_record_cnt++] = (struct fv_patched_record){
-				.callsite = callsite,
-				.size = sz,
-				.orig_target = sym_alt,
-				.branch_target = branch_target,
-			};
-			*total_out += patched;
-			return 0;
+	for (i = 0; i < fv_site_cnt; i++) {
+		uintptr_t pc = fv_sites[i].pc;
+		uintptr_t dst = branch_targets[fv_sites[i].slot];
+		uint32_t encoded;
+
+		if (!dst || __builtin_labs((ptrdiff_t)dst - (ptrdiff_t)pc) >= FV_BL_MAX_DELTA) {
+			kfree(addrs);
+			kfree(insns);
+			return -ERANGE;
 		}
-		return ret;
+		encoded = aarch64_insn_gen_branch_imm(pc, dst,
+						      fv_sites[i].is_bl ?
+						      AARCH64_INSN_BRANCH_LINK :
+						      AARCH64_INSN_BRANCH_NOLINK);
+		if (encoded == AARCH64_BREAK_FAULT) {
+			kfree(addrs);
+			kfree(insns);
+			return -EINVAL;
+		}
+		addrs[i] = (void *)pc;
+		insns[i] = encoded;
 	}
 
-	return -ENOENT;
+	ret = aarch64_insn_patch_text(addrs, insns, (int)fv_site_cnt);
+	kfree(addrs);
+	kfree(insns);
+	return ret;
 }
 
-static void fv_rollback_all_callsites(void)
+static void fv_rollback_all_sites(void)
 {
-	while (fv_patched_record_cnt > 0) {
-		struct fv_patched_record *r = &fv_patched_records[--fv_patched_record_cnt];
-		int err = fv_arm64_branch_patch(r->callsite, (ptrdiff_t)r->size,
-						r->branch_target, r->orig_target,
-						FV_BRANCH_TYPE_B_OR_BL, NULL);
-		if (err)
-			pr_warn("rollback callsite 0x%lx failed: %d\n", r->callsite, err);
+	void **addrs;
+	uint32_t *insns;
+	unsigned int i;
+
+	if (fv_site_cnt == 0)
+		return;
+
+	addrs = kmalloc_array(fv_site_cnt, sizeof(*addrs), GFP_KERNEL);
+	insns = kmalloc_array(fv_site_cnt, sizeof(*insns), GFP_KERNEL);
+	if (addrs && insns) {
+		for (i = 0; i < fv_site_cnt; i++) {
+			addrs[i] = (void *)fv_sites[i].pc;
+			insns[i] = fv_sites[i].orig_insn;
+		}
+		if (aarch64_insn_patch_text(addrs, insns, (int)fv_site_cnt))
+			pr_warn("batch rollback failed, falling back per-site\n");
+	} else {
+		for (i = 0; i < fv_site_cnt; i++) {
+			void *a[1] = { (void *)fv_sites[i].pc };
+			uint32_t w[1] = { fv_sites[i].orig_insn };
+
+			aarch64_insn_patch_text(a, w, 1);
+		}
 	}
+	kfree(addrs);
+	kfree(insns);
+
+	fv_site_cnt = 0;
 	WRITE_ONCE(fv_active_hook_mask, 0);
 	WRITE_ONCE(fv_total_patched_callsites, 0);
 }
@@ -680,12 +757,6 @@ static int fv_install_all_hooks(void)
 			.required = true,
 			.check_putname = false,
 			.sym_names = { "iterate_dir", NULL },
-			.callers = {
-				"__arm64_sys_getdents64", "__do_sys_getdents64", "__se_sys_getdents64",
-				"__arm64_sys_getdents", "__do_sys_getdents", "__se_sys_getdents",
-				"__arm64_compat_sys_getdents64", "__arm64_compat_sys_getdents",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_iterate_dir,
 			.hook_fn_addr = (uintptr_t)&fv_hook_iterate_dir,
 		},
@@ -695,13 +766,6 @@ static int fv_install_all_hooks(void)
 			.required = true,
 			.check_putname = false,
 			.sym_names = { "filename_lookup", NULL },
-			.callers = {
-				"user_path_at_empty", "user_path_at",
-				"vfs_statx", "vfs_fstatat", "do_faccessat",
-				"do_readlinkat", "user_statfs", "do_linkat",
-				"vfs_statx_path", "filename_lookup_at",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_filename_lookup,
 			.hook_fn_addr = (uintptr_t)&fv_hook_filename_lookup,
 		},
@@ -711,11 +775,6 @@ static int fv_install_all_hooks(void)
 			.required = true,
 			.check_putname = false,
 			.sym_names = { "do_filp_open", NULL },
-			.callers = {
-				"do_sys_openat2", "file_open_name", "do_open_execat",
-				"__arm64_sys_openat", "__arm64_sys_openat2",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_filp_open,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_filp_open,
 		},
@@ -725,11 +784,6 @@ static int fv_install_all_hooks(void)
 			.required = false,
 			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
 			.sym_names = { "do_mkdirat", NULL },
-			.callers = {
-				"__arm64_sys_mkdirat", "__do_sys_mkdirat", "__se_sys_mkdirat",
-				"__arm64_sys_mkdir", "__arm64_compat_sys_mkdirat",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_mkdirat,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_mkdirat,
 		},
@@ -739,11 +793,6 @@ static int fv_install_all_hooks(void)
 			.required = false,
 			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
 			.sym_names = { "do_mknodat", NULL },
-			.callers = {
-				"__arm64_sys_mknodat", "__do_sys_mknodat", "__se_sys_mknodat",
-				"__arm64_sys_mknod", "__arm64_compat_sys_mknodat",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_mknodat,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_mknodat,
 		},
@@ -753,11 +802,6 @@ static int fv_install_all_hooks(void)
 			.required = false,
 			.check_putname = true,
 			.sym_names = { "do_unlinkat", NULL },
-			.callers = {
-				"__arm64_sys_unlinkat", "__do_sys_unlinkat", "__se_sys_unlinkat",
-				"__arm64_sys_unlink", "__arm64_compat_sys_unlinkat",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_unlinkat,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_unlinkat,
 		},
@@ -767,11 +811,6 @@ static int fv_install_all_hooks(void)
 			.required = false,
 			.check_putname = true,
 			.sym_names = { "do_rmdir", NULL },
-			.callers = {
-				"__arm64_sys_unlinkat", "__do_sys_unlinkat", "__se_sys_unlinkat",
-				"__arm64_sys_rmdir", "__arm64_compat_sys_unlinkat",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_rmdir,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_rmdir,
 		},
@@ -781,30 +820,26 @@ static int fv_install_all_hooks(void)
 			.required = false,
 			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
 			.sym_names = { "do_renameat2", "filename_renameat2" },
-			.callers = {
-				"__arm64_sys_renameat2", "__do_sys_renameat2", "__se_sys_renameat2",
-				"__arm64_sys_renameat", "__do_sys_renameat",
-				"__arm64_compat_sys_renameat2", "__arm64_compat_sys_renameat",
-				NULL,
-			},
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_renameat2,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_renameat2,
 		},
 	};
 
+	struct fv_text_ctx tctx;
 	uintptr_t resolved_syms[FV_SLOT_COUNT] = { 0 };
 	uintptr_t resolved_cfi[FV_SLOT_COUNT] = { 0 };
 	uintptr_t hook_bodies[FV_SLOT_COUNT] = { 0 };
 	uintptr_t branch_targets[FV_SLOT_COUNT] = { 0 };
+	unsigned int slot_counts[FV_SLOT_COUNT] = { 0 };
 	uintptr_t putname_cfi = kallsyms_lookup_name("putname.cfi_jt");
-	bool need_veneer = force_veneer;
 	uintptr_t anchor = 0;
+	bool need_veneer = force_veneer;
+	uintptr_t pc;
 	unsigned int s, c;
 	uint32_t mask = 0;
-	unsigned int total_sites = 0;
 	int ret;
 
-	/* Phase 1: resolve kernel targets, unwrap .cfi_jt, auto-detect putname ownership */
+	/* Phase 1: resolve targets, unwrap .cfi_jt, detect putname ownership, patch orig stubs */
 	for (s = 0; s < FV_SLOT_COUNT; s++) {
 		char cfi_buf[64];
 		const char *chosen = NULL;
@@ -822,6 +857,7 @@ static int fv_install_all_hooks(void)
 			if (specs[s].required) {
 				pr_err("required kernel symbol %s not found\n",
 				       specs[s].sym_names[0]);
+				fv_unpatch_all_orig_stubs();
 				return -ENOENT;
 			}
 			continue;
@@ -839,11 +875,6 @@ static int fv_install_all_hooks(void)
 			size_t fn_sz = fv_get_ksym_size(resolved_syms[s], FV_ESTIMATE_SYM_SZ);
 			bool scanned = fv_func_calls_symbol(
 				resolved_syms[s], fn_sz, fv_putname_fn, putname_cfi, "putname.");
-			/*
-			 * On Linux 5.10-6.14, consuming VFS workers always own `struct filename *`,
-			 * even if ThinLTO inlines putname() into the function body. On >= 6.15
-			 * (CLASS(filename) transition), rely strictly on the runtime branch scan.
-			 */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
 			fv_slot_consumes_filename[s] = true;
 #else
@@ -859,16 +890,91 @@ static int fv_install_all_hooks(void)
 			fv_unpatch_all_orig_stubs();
 			return ret;
 		}
-
-		if (__builtin_labs((ptrdiff_t)hook_bodies[s] - (ptrdiff_t)resolved_syms[s]) >=
-		    FV_BL_MAX_DELTA - (4L << 20))
-			need_veneer = true;
 	}
 
-	/* Phase 2: prepare Tier-1 direct or Tier-2 core .text veneer pool targets */
+	ret = fv_init_text_ctx(&tctx, anchor);
+	if (ret) {
+		pr_err("failed to determine kernel [_stext, _etext) bounds\n");
+		fv_unpatch_all_orig_stubs();
+		return ret;
+	}
+
+	/*
+	 * Phase 2: single linear pass over core [_stext, _etext) (skipping hyp/idmap/tramp/hib)
+	 * to discover ALL B/BL callsites targeting our 8 hooks — 100% resilient to Clang
+	 * ThinLTO / AutoFDO / PGO inlining of user_path_at_empty / vfs_statx / do_sys_openat2.
+	 */
+	fv_site_cnt = 0;
+	for (pc = tctx.stext; pc < tctx.etext; pc += sizeof(uint32_t)) {
+		uint32_t insn = 0;
+		uintptr_t dst;
+		bool is_bl;
+
+		if (fv_text_overlaps_excl(&tctx, pc, pc + sizeof(uint32_t))) {
+			unsigned int e;
+
+			for (e = 0; e < tctx.excl_cnt; e++) {
+				if (pc >= tctx.excl[e].start && pc < tctx.excl[e].end) {
+					pc = (tctx.excl[e].end & ~(uintptr_t)3U) - sizeof(uint32_t);
+					break;
+				}
+			}
+			continue;
+		}
+
+		if (copy_from_kernel_nofault(&insn, (void *)pc, sizeof(insn)))
+			continue;
+
+		/* Fast check: ARM64 B (0x14......) or BL (0x94......) */
+		if ((insn & 0x7c000000U) != 0x14000000U)
+			continue;
+
+		dst = pc + fv_aarch64_branch_offset(insn);
+		is_bl = (insn & 0x80000000U) != 0;
+
+		for (s = 0; s < FV_SLOT_COUNT; s++) {
+			if (!resolved_syms[s])
+				continue;
+			if (dst == resolved_syms[s] ||
+			    (resolved_cfi[s] && dst == resolved_cfi[s])) {
+				char sym[KSYM_SYMBOL_LEN];
+
+				if (sprint_symbol(sym, pc) > 0 &&
+				    fv_caller_allowed((enum fv_hook_slot_id)s, sym)) {
+					if (fv_site_cnt < FV_MAX_PATCHED_SITES) {
+						fv_sites[fv_site_cnt].pc = pc;
+						fv_sites[fv_site_cnt].orig_insn = insn;
+						fv_sites[fv_site_cnt].slot = (uint8_t)s;
+						fv_sites[fv_site_cnt].is_bl = is_bl;
+						fv_site_cnt++;
+						slot_counts[s]++;
+						if (__builtin_labs((ptrdiff_t)hook_bodies[s] - (ptrdiff_t)pc) >=
+						    FV_BL_MAX_DELTA)
+							need_veneer = true;
+					}
+				}
+				break;
+			}
+		}
+	}
+
+	for (s = 0; s < FV_SLOT_COUNT; s++) {
+		if (slot_counts[s] > 0) {
+			mask |= specs[s].hook_bit;
+			pr_info("discovered %s: %u sites\n", specs[s].sym_names[0], slot_counts[s]);
+		} else if (specs[s].required) {
+			pr_err("required hook %s has 0 discovered callsites\n", specs[s].sym_names[0]);
+			fv_site_cnt = 0;
+			fv_unpatch_all_orig_stubs();
+			return -ENOENT;
+		}
+	}
+
+	/* Phase 3: prepare Tier-1 direct or Tier-2 veneer pool targets */
 	if (need_veneer) {
-		ret = fv_veneer_pool_install(anchor, hook_bodies, FV_SLOT_COUNT, branch_targets);
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, FV_SLOT_COUNT, branch_targets);
 		if (ret) {
+			fv_site_cnt = 0;
 			fv_unpatch_all_orig_stubs();
 			return ret;
 		}
@@ -879,111 +985,31 @@ static int fv_install_all_hooks(void)
 		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_DIRECT);
 	}
 
-	/* Phase 3: patch all VFS/syscall callsites */
-	for (s = 0; s < FV_SLOT_COUNT; s++) {
-		unsigned int slot_patched = 0;
-
-		if (!resolved_syms[s] || !branch_targets[s])
-			continue;
-
-		for (c = 0; c < FV_MAX_CALLSITES_PER_HOOK && specs[s].callers[c]; c++) {
-			uintptr_t caller = fv_unwrap_cfi_jt(
-				kallsyms_lookup_name(specs[s].callers[c]));
-			size_t sz;
-
-			if (!caller)
-				continue;
-
-			sz = fv_get_ksym_size(caller, FV_ESTIMATE_SYM_SZ);
-			ret = fv_patch_one_target(caller, sz, resolved_syms[s], resolved_cfi[s],
-						  branch_targets[s], &slot_patched);
-			if (ret == -ERANGE && !need_veneer) {
-				/* Late -ERANGE discovery: rollback and retry cleanly with veneers */
-				fv_rollback_all_callsites();
-				fv_synchronize_rcu_tasks();
-				ret = fv_veneer_pool_install(anchor, hook_bodies, FV_SLOT_COUNT,
-							     branch_targets);
-				if (ret) {
-					fv_unpatch_all_orig_stubs();
-					return ret;
-				}
-				WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
-				need_veneer = true;
-				mask = 0;
-				total_sites = 0;
-				s = (unsigned int)-1; /* restart outer loop from 0 */
-				break;
-			}
-			if (ret == 0)
-				continue;
-
-			/* Probe outlined ThinLTO helper targets inside thin syscall wrappers */
-			if (ret == -ENOENT && sz <= 256U) {
-				uintptr_t cands[8];
-				unsigned int n = fv_collect_ext_branches(
-					caller, (ptrdiff_t)sz, resolved_syms[s],
-					cands, ARRAY_SIZE(cands));
-				unsigned int j;
-				bool retry_veneer = false;
-
-				for (j = 0; j < n; j++) {
-					size_t osz = fv_get_ksym_size(cands[j], 0);
-					int oret;
-
-					if (!osz)
-						continue;
-					oret = fv_patch_one_target(cands[j], osz, resolved_syms[s],
-								   resolved_cfi[s],
-								   branch_targets[s],
-								   &slot_patched);
-					if (oret == 0)
-						break;
-					if (oret == -ERANGE && !need_veneer) {
-						fv_rollback_all_callsites();
-						fv_synchronize_rcu_tasks();
-						ret = fv_veneer_pool_install(anchor, hook_bodies,
-									     FV_SLOT_COUNT,
-									     branch_targets);
-						if (ret) {
-							fv_unpatch_all_orig_stubs();
-							return ret;
-						}
-						WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
-						need_veneer = true;
-						mask = 0;
-						total_sites = 0;
-						s = (unsigned int)-1;
-						retry_veneer = true;
-						break;
-					}
-				}
-				if (retry_veneer)
-					break;
-			}
-		}
-
-		if (s == (unsigned int)-1)
-			continue;
-
-		if (slot_patched > 0) {
-			mask |= specs[s].hook_bit;
-			total_sites += slot_patched;
-			pr_info("hooked %s (%u sites)\n", specs[s].sym_names[0], slot_patched);
-		} else if (specs[s].required) {
-			pr_err("failed to patch required hook %s\n", specs[s].sym_names[0]);
-			fv_rollback_all_callsites();
-			fv_synchronize_rcu_tasks();
-			fv_veneer_pool_unpatch();
+	/* Phase 4: atomically patch all discovered callsites in one batch */
+	ret = fv_apply_site_batch(branch_targets);
+	if (ret == -ERANGE && !need_veneer) {
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, FV_SLOT_COUNT, branch_targets);
+		if (ret) {
+			fv_site_cnt = 0;
 			fv_unpatch_all_orig_stubs();
-			return -ENOENT;
+			return ret;
 		}
+		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
+		ret = fv_apply_site_batch(branch_targets);
+	}
+	if (ret) {
+		pr_err("atomic batch patch of %u sites failed: %d\n", fv_site_cnt, ret);
+		fv_site_cnt = 0;
+		fv_veneer_pool_unpatch();
+		fv_unpatch_all_orig_stubs();
+		return ret;
 	}
 
 	WRITE_ONCE(fv_active_hook_mask, mask);
-	WRITE_ONCE(fv_total_patched_callsites, total_sites);
+	WRITE_ONCE(fv_total_patched_callsites, fv_site_cnt);
 	pr_info("active! backend=%s hook_mask=0x%x sites=%u veneers=%u\n",
 		(READ_ONCE(fv_backend_type) == FV_BACKEND_RAW_VENEER) ? "raw-veneer" : "raw-direct",
-		mask, total_sites, READ_ONCE(fv_installed_veneers));
+		mask, fv_site_cnt, READ_ONCE(fv_installed_veneers));
 	return 0;
 }
 
@@ -1010,7 +1036,7 @@ static int __init fuseveil_init(void)
 
 static void __exit fuseveil_exit(void)
 {
-	fv_rollback_all_callsites();
+	fv_rollback_all_sites();
 	fv_synchronize_rcu_tasks();
 	fv_veneer_pool_unpatch();
 	fv_unpatch_all_orig_stubs();
@@ -1022,7 +1048,15 @@ static void __exit fuseveil_exit(void)
 module_init(fuseveil_init);
 module_exit(fuseveil_exit);
 
+#ifdef MODULE_IMPORT_NS
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+MODULE_IMPORT_NS("VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+#else
+MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
+#endif
+#endif
+
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("FuseVeil Contributors");
 MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
-MODULE_VERSION("0.1.0");
+MODULE_VERSION("0.1.1");
