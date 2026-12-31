@@ -35,6 +35,7 @@ enum fv_hook_slot_id {
 	FV_SLOT_ITERATE_DIR = 0,
 	FV_SLOT_USER_PATH_AT,
 	FV_SLOT_FILENAME_LOOKUP,
+	FV_SLOT_DO_SYS_OPEN,
 	FV_SLOT_DO_SYS_OPENAT2,
 	FV_SLOT_DO_FILP_OPEN,
 	FV_SLOT_DO_MKDIRAT,
@@ -67,6 +68,7 @@ static bool fv_slot_consumes_filename[FV_SLOT_COUNT];
 FV_DEFINE_ORIG_STUB(fv_orig_iterate_dir);
 FV_DEFINE_ORIG_STUB(fv_orig_user_path_at);
 FV_DEFINE_ORIG_STUB(fv_orig_filename_lookup);
+FV_DEFINE_ORIG_STUB(fv_orig_do_sys_open);
 FV_DEFINE_ORIG_STUB(fv_orig_do_sys_openat2);
 FV_DEFINE_ORIG_STUB(fv_orig_do_filp_open);
 FV_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
@@ -85,6 +87,8 @@ extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int f
 #endif
 extern int fv_orig_filename_lookup(int dfd, struct filename *name, unsigned int flags,
 				   struct path *path, const struct path *root);
+extern long fv_orig_do_sys_open(int dfd, const char __user *filename,
+				int flags, umode_t mode);
 extern long fv_orig_do_sys_openat2(int dfd, const char __user *filename,
 				   struct open_how *how);
 extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
@@ -692,7 +696,7 @@ static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
 		goto call_orig;
 	}
 
-	if (kbuf && fv_str_has_non_ascii(kbuf)) {
+	if (kbuf && (interest == 2 || fv_str_has_non_ascii(kbuf))) {
 		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, kbuf);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
@@ -803,7 +807,8 @@ static int fv_hook_filename_lookup_impl(int dfd, struct filename *name,
 	if (interest == 1 && (!name || IS_ERR(name) || !fv_str_has_non_ascii(name->name)))
 		return fv_orig_filename_lookup(dfd, name, flags, path, root);
 
-	if (name && !IS_ERR(name) && name->name && fv_str_has_non_ascii(name->name)) {
+	if (name && !IS_ERR(name) && name->name &&
+	    (interest == 2 || fv_str_has_non_ascii(name->name))) {
 		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, name->name);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
@@ -860,43 +865,35 @@ FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
 }
 
 /* =========================================================================
- * Hook 3a: do_sys_openat2() - primary userspace open/openat/openat2 entry
- *          Catches open paths even when ThinLTO/PGO inlines do_filp_open().
+ * Hook 3a/3b: do_sys_open() & do_sys_openat2() - userspace open/openat/openat2
+ *             Catches open paths even when ThinLTO/PGO inlines do_sys_openat2()
+ *             and/or do_filp_open().
  * ========================================================================= */
 
-static long fv_hook_do_sys_openat2_impl(int dfd, const char __user *filename,
-					struct open_how *how)
+static noinline long fv_open_user_precheck(uint32_t uid, int interest, bool mut_guard,
+					   int dfd, const char __user *filename,
+					   int open_flag, char **kbuf_out)
 {
-	uint32_t uid = fv_current_uid_val();
-	bool mut_guard = false;
-	int interest = fv_check_uid_interest(uid, &mut_guard);
-	int open_flag = 0;
 	char *kbuf = NULL;
-	long ret;
 
-	if (likely(interest == 0))
-		return fv_orig_do_sys_openat2(dfd, filename, how);
+	*kbuf_out = NULL;
+	if (!filename)
+		return 0;
 
-	if (interest == 1 && !fv_user_path_maybe_non_ascii(filename))
-		return fv_orig_do_sys_openat2(dfd, filename, how);
-
-	if (how)
-		open_flag = (int)how->flags;
-
-	if (filename) {
-		kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
-		if (kbuf && fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) != 0) {
-			kfree(kbuf);
-			kbuf = NULL;
-		}
-	}
-
-	if (interest == 1 && (!kbuf || !fv_str_has_non_ascii(kbuf))) {
+	kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+	if (!kbuf)
+		return 0;
+	if (fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) != 0) {
 		kfree(kbuf);
-		return fv_orig_do_sys_openat2(dfd, filename, how);
+		return 0;
 	}
 
-	if (kbuf) {
+	if (interest == 1 && !fv_str_has_non_ascii(kbuf)) {
+		kfree(kbuf);
+		return 0;
+	}
+
+	{
 		bool follow_leaf = (interest == 2) && !(open_flag & O_NOFOLLOW);
 		enum fv_match_result pre = fv_classify_raw_at_opts(uid, dfd, kbuf, follow_leaf);
 
@@ -917,25 +914,89 @@ static long fv_hook_do_sys_openat2_impl(int dfd, const char __user *filename,
 		}
 	}
 
-	ret = fv_orig_do_sys_openat2(dfd, filename, how);
+	*kbuf_out = kbuf;
+	return 0;
+}
 
+static noinline long fv_open_user_post_err(uint32_t uid, int interest, bool mut_guard,
+					   int dfd, const char *kbuf, int open_flag,
+					   long ret)
+{
 	if (ret < 0 && interest == 2 && kbuf &&
 	    (ret == -EEXIST || ret == -EISDIR || ret == -ENOTDIR ||
 	     ret == -EACCES || ret == -ELOOP)) {
 		enum fv_match_result err_res = fv_classify_raw_at(uid, dfd, kbuf);
 
 		if (err_res == FV_MATCH_EXACT && (open_flag & O_CREAT) && mut_guard) {
-			kfree(kbuf);
 			atomic64_inc(&fv_stat_mutation);
 			return -EPERM;
 		}
 		if (err_res != FV_MATCH_NONE) {
-			kfree(kbuf);
 			atomic64_inc(&fv_stat_open);
 			return -ENOENT;
 		}
 	}
+	return ret;
+}
 
+static long fv_hook_do_sys_open_impl(int dfd, const char __user *filename,
+				     int flags, umode_t mode)
+{
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+	char *kbuf = NULL;
+	long ret;
+
+	if (likely(interest == 0))
+		return fv_orig_do_sys_open(dfd, filename, flags, mode);
+
+	if (interest == 1 && !fv_user_path_maybe_non_ascii(filename))
+		return fv_orig_do_sys_open(dfd, filename, flags, mode);
+
+	ret = fv_open_user_precheck(uid, interest, mut_guard, dfd, filename, flags, &kbuf);
+	if (ret < 0)
+		return ret;
+
+	ret = fv_orig_do_sys_open(dfd, filename, flags, mode);
+	ret = fv_open_user_post_err(uid, interest, mut_guard, dfd, kbuf, flags, ret);
+	kfree(kbuf);
+	return ret;
+}
+
+FV_HOOK_NO_TAIL long fv_hook_do_sys_open(int dfd, const char __user *filename,
+					 int flags, umode_t mode)
+{
+	long ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_sys_open_impl(dfd, filename, flags, mode);
+	fv_inflight_exit();
+	return ret;
+}
+
+static long fv_hook_do_sys_openat2_impl(int dfd, const char __user *filename,
+					struct open_how *how)
+{
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+	int open_flag = how ? (int)how->flags : 0;
+	char *kbuf = NULL;
+	long ret;
+
+	if (likely(interest == 0))
+		return fv_orig_do_sys_openat2(dfd, filename, how);
+
+	if (interest == 1 && !fv_user_path_maybe_non_ascii(filename))
+		return fv_orig_do_sys_openat2(dfd, filename, how);
+
+	ret = fv_open_user_precheck(uid, interest, mut_guard, dfd, filename, open_flag, &kbuf);
+	if (ret < 0)
+		return ret;
+
+	ret = fv_orig_do_sys_openat2(dfd, filename, how);
+	ret = fv_open_user_post_err(uid, interest, mut_guard, dfd, kbuf, open_flag, ret);
 	kfree(kbuf);
 	return ret;
 }
@@ -952,7 +1013,7 @@ FV_HOOK_NO_TAIL long fv_hook_do_sys_openat2(int dfd, const char __user *filename
 }
 
 /* =========================================================================
- * Hook 3b: do_filp_open() - execve / io_uring / direct non-inlined callers
+ * Hook 3c: do_filp_open() - execve / io_uring / direct non-inlined callers
  * ========================================================================= */
 
 static struct file *fv_hook_do_filp_open_impl(int dfd, struct filename *pathname,

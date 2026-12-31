@@ -66,6 +66,7 @@
 #define FV_HOOK_DO_RENAMEAT2     (1U << 7)
 #define FV_HOOK_USER_PATH_AT     (1U << 8)
 #define FV_HOOK_DO_SYS_OPENAT2   (1U << 9)
+#define FV_HOOK_DO_SYS_OPEN      (1U << 10)
 
 /* Global policy flags */
 #define FV_FLAG_ENABLED                (1U << 0)
