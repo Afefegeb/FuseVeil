@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  FuseVeil WebUI — Kernel VFS/FUSE Storage Visibility Console
+  Copyright (C) 2026-2027 FuseVeil Contributors
+
+  UI layout, four-tab workflow (Home / Config / Probe / Settings),
+  Material 3 & Miuix dual visual styles, and hide policy editor design are
+  adapted from and inspired by XiaoTong6666/FuseHide:
+    Copyright (C) 2026 XiaoTong6666 (Apache License 2.0)
+    https://github.com/XiaoTong6666/FuseHide
+-->
+<html lang="zh-CN" data-ui-style="miuix" data-theme="system">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <title>FuseVeil</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <button id="backBtn" class="icon-btn hidden" type="button" aria-label="Back">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>
+            </svg>
+          </button>
+          <div class="brand-text">
+            <h1 id="topTitle">FuseVeil</h1>
+            <span id="topSubtitle" class="brand-sub" data-i18n="subtitle">内核级 FUSE 存储可见性引擎</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="saveSubpageBtn" class="pill-btn primary hidden" type="button" data-i18n="btn_save_apply">保存并应用</button>
+          <button id="refreshBtn" class="icon-btn" type="button" aria-label="Refresh" title="Refresh">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scroll Area -->
+    <main class="content">
+      <div id="demoBanner" class="banner-info hidden" data-i18n="demo_banner">
+        当前处于浏览器预览模式（未检测到 KernelSU/APatch WebUI 接口），使用模拟数据展示界面。
+      </div>
+
+      <!-- ==================== TAB 1: HOME ==================== -->
+      <section id="page-home" class="page active">
+        <!-- Hero Status Card (FuseHide HomeStatusCard style) -->
+        <div id="heroCard" class="status-hero checking">
+          <div class="hero-main">
+            <div class="hero-icon" id="heroIcon" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+              </svg>
+            </div>
+            <div class="hero-copy">
+              <div class="hero-title-row">
+                <span id="heroTitle" class="hero-title" data-i18n="state_checking">检测中...</span>
+                <span id="backendBadge" class="status-tag hidden">--</span>
+              </div>
+              <div id="heroSummary" class="hero-summary">--</div>
+            </div>
+            <label class="switch" aria-label="Master enable">
+              <input type="checkbox" id="masterEnableToggle" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="hero-footer-bar">
+            <button id="btnQuickApply" class="btn btn-tonal" type="button" data-i18n="btn_apply_now">立即应用</button>
+            <button id="btnQuickReload" class="btn btn-ghost" type="button" data-i18n="btn_reload_ko">重载内核模块</button>
+          </div>
+        </div>
+
+        <!-- Runtime & Config Sync Segmented Card -->
+        <div class="card segmented-card">
+          <div class="list-item">
+            <div class="item-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/>
+                <line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/>
+                <line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="home_kernel_engine">内核引擎</div>
+              <div id="engineDetail1" class="item-sub">fuseveil.ko</div>
+              <div id="engineDetail2" class="item-sub muted">--</div>
+            </div>
+            <span id="hookRatioTag" class="status-tag neutral">0/8</span>
+          </div>
+
+          <div class="list-item clickable" id="btnOpenAppliedDiff" role="button" tabindex="0">
+            <div class="item-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="home_config_sync">配置同步与内核快照</div>
+              <div id="syncSummaryText" class="item-sub">--</div>
+            </div>
+            <span id="syncStatusTag" class="status-tag neutral" data-i18n="state_checking">检测中</span>
+          </div>
+        </div>
+
+        <!-- Live Interception Hit Counters -->
+        <div class="card">
+          <div class="card-head">
+            <h2 class="section-title" data-i18n="home_hit_stats">实时内核拦截统计</h2>
+            <span id="genTag" class="status-tag neutral">Gen #0</span>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-tile">
+              <div class="stat-num" id="statLookup">0</div>
+              <div class="stat-label" data-i18n="stat_lookup">Lookup</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" id="statOpen">0</div>
+              <div class="stat-label" data-i18n="stat_open">Open</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" id="statReaddir">0</div>
+              <div class="stat-label" data-i18n="stat_readdir">Readdir</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" id="statMutation">0</div>
+              <div class="stat-label" data-i18n="stat_mutation">Mutation</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-num" id="statUnicode">0</div>
+              <div class="stat-label" data-i18n="stat_unicode">Unicode Guard</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Device Info Card -->
+        <div class="card segmented-card">
+          <div class="list-item">
+            <div class="item-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="home_kernel_version">内核版本</div>
+              <div id="infoKernel" class="item-sub">--</div>
+            </div>
+          </div>
+          <div class="list-item">
+            <div class="item-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="home_device_model">设备型号</div>
+              <div id="infoDevice" class="item-sub">--</div>
+            </div>
+          </div>
+          <div class="list-item">
+            <div class="item-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="home_system">系统版本</div>
+              <div id="infoAndroid" class="item-sub">--</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Storage & Hook Capabilities Card -->
+        <div class="card">
+          <h2 class="section-title" data-i18n="home_capabilities">内核挂钩与存储环境</h2>
+          <div id="hookChips" class="chip-wrap"></div>
+          <div class="kv-list" id="storageEnvList"></div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: CONFIG (APP LIST) ==================== -->
+      <section id="page-config" class="page">
+        <!-- Global Config Entry Card -->
+        <div class="card segmented-card">
+          <div class="list-item clickable" id="btnOpenGlobalConfig" role="button" tabindex="0">
+            <div class="item-icon accent">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+              </svg>
+            </div>
+            <div class="item-body">
+              <div class="item-title" data-i18n="global_hide_config_title">全局隐藏配置</div>
+              <div id="globalSummarySub" class="item-sub">--</div>
+            </div>
+            <svg class="chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>
+        </div>
+
+        <!-- Search & Filter Bar -->
+        <div class="search-bar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="appSearchInput" type="search" placeholder="搜索包名或 UID..." data-i18n-placeholder="search_apps_ph" />
+        </div>
+
+        <div class="filter-chips" id="appFilterChips">
+          <button class="filter-chip active" data-filter="all" type="button" data-i18n="filter_all">全部</button>
+          <button class="filter-chip" data-filter="configured" type="button" data-i18n="filter_configured">已配置</button>
+          <button class="filter-chip" data-filter="user" type="button" data-i18n="filter_user">用户应用</button>
+          <button class="filter-chip" data-filter="system" type="button" data-i18n="filter_system">系统应用</button>
+        </div>
+
+        <div class="card segmented-card" id="appListContainer">
+          <div class="empty-state" data-i18n="loading_apps">正在加载应用列表...</div>
+        </div>
+      </section>
+
+      <!-- ==================== SUBPAGE: GLOBAL CONFIG ==================== -->
+      <section id="page-global-config" class="page">
+        <div class="banner-info" data-i18n="global_draft_banner">
+          编辑完成后点击右上角「保存并应用」，规则将原子写入 fuseveil.ko 并立即生效（无需重启）。
+        </div>
+
+        <div class="card segmented-card">
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_hide_all_root">隐藏主存储所有一级目录</div>
+              <div class="item-sub" data-i18n="field_hide_all_root_desc">压力测试模式：仅保留下方豁免项，其余 /storage/emulated/0 一级条目全部隐藏</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optHideAllRoot" /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_hide_all_public">隐藏外置存储所有一级目录</div>
+              <div class="item-sub" data-i18n="field_hide_all_public_desc">对 /storage/XXXX-XXXX 公用卷启用全隐藏模式（仅保留下方外置卷豁免项）</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optHideAllPublic" /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_unicode_guard">Android/data &amp; obb Unicode 防护</div>
+              <div class="item-sub" data-i18n="field_unicode_guard_desc">拦截在 Android/data、Android/obb 路径中插入零宽/可忽略码点（如 ZWJ/ZWSP）的绕过探测</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optUnicodeGuard" checked /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_mutation_guard">变更侧信道防护 (mkdir/create/rename)</div>
+              <div class="item-sub" data-i18n="field_mutation_guard_desc">阻止通过 mkdir/mknod/O_CREAT 探测 EEXIST 或误删/覆盖隐藏目录</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optMutationGuard" checked /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_casefold">大小写不敏感匹配 (Casefold)</div>
+              <div class="item-sub" data-i18n="field_casefold_desc">对齐 Android FUSE/ext4/f2fs 大小写折叠行为（推荐开启）</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optCasefold" checked /><span class="slider"></span></label>
+          </div>
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="field_strip_ign">匹配前剥离 Unicode 可忽略字符</div>
+              <div class="item-sub" data-i18n="field_strip_ign_desc">对齐内核 Unicode 12.1 Default_Ignorable_Code_Point 规范化规则</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optStripIgn" checked /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="card form-card">
+          <label class="field-label" for="txtGlobalTargets" data-i18n="field_global_targets">全局隐藏目标（每行一项）</label>
+          <p class="field-help" data-i18n="field_global_targets_help">支持一级名称（如 su、MT2）及嵌套相对路径（如 Download/private），父目录保持可见。</p>
+          <textarea id="txtGlobalTargets" rows="5" spellcheck="false"></textarea>
+
+          <label class="field-label" for="txtGlobalPackages" data-i18n="field_global_packages">继承全局规则的应用包名（每行一项）</label>
+          <p class="field-help" data-i18n="field_global_packages_help">这些应用的 UID 将自动应用上方的全局隐藏目标与全隐藏设置。</p>
+          <textarea id="txtGlobalPackages" rows="4" spellcheck="false"></textarea>
+
+          <label class="field-label" for="txtExemptRoot" data-i18n="field_exempt_root">主存储全隐藏可见豁免项</label>
+          <textarea id="txtExemptRoot" rows="4" spellcheck="false"></textarea>
+
+          <label class="field-label" for="txtExemptPublic" data-i18n="field_exempt_public">外置存储全隐藏可见豁免项</label>
+          <textarea id="txtExemptPublic" rows="4" spellcheck="false"></textarea>
+
+          <div class="form-actions">
+            <button id="btnRestoreDefaults" class="btn btn-danger-soft" type="button" data-i18n="btn_restore_defaults">恢复默认配置</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== SUBPAGE: APP DETAIL CONFIG ==================== -->
+      <section id="page-app-detail" class="page">
+        <div class="card segmented-card">
+          <div class="list-item">
+            <div class="item-icon accent">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>
+            </div>
+            <div class="item-body">
+              <div id="detailPkgName" class="item-title">--</div>
+              <div id="detailPkgMeta" class="item-sub">UID: --</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card segmented-card">
+          <div class="toggle-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="app_inherit_global">继承全局隐藏规则</div>
+              <div class="item-sub" data-i18n="app_inherit_global_desc">开启后该应用同时生效全局隐藏目标与全局全隐藏策略</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="optAppInheritGlobal" /><span class="slider"></span></label>
+          </div>
+        </div>
+
+        <div class="card form-card">
+          <label class="field-label" for="txtAppTargets" data-i18n="app_specific_targets">应用专属隐藏目标（每行一项）</label>
+          <p class="field-help" data-i18n="app_specific_targets_help">仅对该应用生效的一级目录或嵌套相对路径（例如 MT2、xinhao、Download/private）。留空则不设专属规则。</p>
+          <textarea id="txtAppTargets" rows="6" spellcheck="false" placeholder="MT2&#10;Download/private"></textarea>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: PROBE ==================== -->
+      <section id="page-probe" class="page">
+        <div class="card form-card">
+          <h2 class="section-title" data-i18n="probe_target_section">探测身份与目标路径</h2>
+
+          <label class="field-label" for="probeUidSelect" data-i18n="probe_uid_label">模拟调用者 UID（内核真实视图验证）</label>
+          <div class="uid-row">
+            <select id="probeUidSelect" class="select-input"></select>
+            <input id="probeUidManual" class="text-input uid-num" type="number" min="0" value="0" aria-label="UID" />
+          </div>
+          <p class="field-help" data-i18n="probe_uid_help">fvctl 将切换到目标 UID 执行真实 Linux 系统调用，直接验证该 App 看到的内核视图（无需安装测试 APK）。</p>
+
+          <label class="field-label" for="probePath1" data-i18n="label_primary_path">主路径</label>
+          <input id="probePath1" class="text-input" type="text" value="/storage/emulated/0/MT2" spellcheck="false" />
+
+          <label class="field-label" for="probePath2" data-i18n="label_secondary_path">第二路径（用于 Rename / Move）</label>
+          <input id="probePath2" class="text-input" type="text" value="/storage/emulated/0/MT2_moved" spellcheck="false" />
+        </div>
+
+        <div class="card">
+          <h2 class="section-title" data-i18n="section_common_probes">常用探测</h2>
+          <div class="action-grid">
+            <button class="grid-btn filled" data-probe="stat" type="button">Stat</button>
+            <button class="grid-btn filled" data-probe="access" type="button">Access</button>
+            <button class="grid-btn filled" data-probe="list" type="button">List</button>
+            <button class="grid-btn filled" data-probe="open" type="button">Open</button>
+          </div>
+
+          <h3 class="subsection-title" data-i18n="section_mutation_probes">变更探测（侧信道验证）</h3>
+          <div class="action-grid">
+            <button class="grid-btn outlined" data-probe="create" type="button">Create</button>
+            <button class="grid-btn outlined" data-probe="mkdir" type="button">Mkdir</button>
+            <button class="grid-btn outlined" data-probe="rename" type="button">Rename</button>
+            <button class="grid-btn danger" data-probe="rmdir" type="button">Rmdir</button>
+            <button class="grid-btn danger" data-probe="unlink" type="button">Unlink</button>
+            <button class="grid-btn tonal" id="btnCompareRootUid" type="button" data-i18n="btn_compare_root">对比 Root/UID</button>
+          </div>
+
+          <h3 class="subsection-title" data-i18n="section_utilities">辅助工具</h3>
+          <div class="action-grid">
+            <button class="grid-btn tonal" id="btnInsertZwj" type="button">Insert ZWJ</button>
+            <button class="grid-btn tonal" id="btnInsertZwsp" type="button">Insert ZWSP</button>
+            <button class="grid-btn tonal" id="btnResetProbePath" type="button" data-i18n="btn_reset_path">重置路径</button>
+            <button class="grid-btn tonal" id="btnClearProbeOut" type="button" data-i18n="btn_clear_output">清空输出</button>
+            <button class="grid-btn tonal" id="btnCopyProbeOut" type="button" data-i18n="btn_copy_output">复制输出</button>
+            <button class="grid-btn tonal" id="btnProbeAndroidData" type="button">Android/data</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="section-title" data-i18n="section_probe_output">探测输出</h2>
+          <pre id="probeOutput" class="console-box" data-i18n="probe_output_empty">点击上方任意探测按钮以执行真实内核系统调用测试。</pre>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: SETTINGS ==================== -->
+      <section id="page-settings" class="page">
+        <div class="card segmented-card">
+          <div class="list-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="settings_ui_style">界面风格</div>
+              <div class="item-sub" data-i18n="settings_ui_style_desc">参考 FuseHide 的双设计风格：Miuix 与 Material 3</div>
+            </div>
+            <div class="seg-control" id="uiStyleControl">
+              <button type="button" data-style="miuix" class="active">Miuix</button>
+              <button type="button" data-style="material">Material 3</button>
+            </div>
+          </div>
+
+          <div class="list-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="settings_theme">颜色主题</div>
+              <div class="item-sub" data-i18n="settings_theme_desc">跟随系统、浅色或深色</div>
+            </div>
+            <div class="seg-control" id="themeControl">
+              <button type="button" data-theme-val="system" class="active" data-i18n="theme_system">自动</button>
+              <button type="button" data-theme-val="light" data-i18n="theme_light">浅色</button>
+              <button type="button" data-theme-val="dark" data-i18n="theme_dark">深色</button>
+            </div>
+          </div>
+
+          <div class="list-item">
+            <div class="item-body">
+              <div class="item-title" data-i18n="settings_lang">语言 / Language</div>
+              <div class="item-sub">简体中文 / English</div>
+            </div>
+            <div class="seg-control" id="langControl">
+              <button type="button" data-lang="zh" class="active">中文</button>
+              <button type="button" data-lang="en">EN</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card segmented-card">
+          <div class="list-item clickable" id="btnResetStats" role="button" tabindex="0">
+            <div class="item-body">
+              <div class="item-title" data-i18n="settings_reset_stats">清零内核拦截计数</div>
+              <div class="item-sub" data-i18n="settings_reset_stats_desc">重置 Lookup / Open / Readdir / Mutation / Unicode Guard 计数器</div>
+            </div>
+          </div>
+          <div class="list-item clickable" id="btnClearPolicy" role="button" tabindex="0">
+            <div class="item-body">
+              <div class="item-title danger-text" data-i18n="settings_clear_policy">清空当前内核策略</div>
+              <div class="item-sub" data-i18n="settings_clear_policy_desc">仅清空内存中的规则（不删除磁盘配置文件），重新应用即可恢复</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Open Source Attribution & License Notice -->
+        <div class="card attribution-card">
+          <h2 class="section-title" data-i18n="settings_about">关于与开源许可</h2>
+          <p class="about-line"><strong>FuseVeil</strong> — Kernel VFS/FUSE Storage Visibility Engine</p>
+          <p class="about-sub" data-i18n="license_kernel">
+            内核模块 (kernel/fuseveil.ko)：GNU General Public License v2.0 only (GPL-2.0-only)。
+          </p>
+          <p class="about-sub" data-i18n="license_webui">
+            WebUI 界面布局、Material 3 / Miuix 双风格、配置规则模型与探测工具设计参考并改编自
+            <strong>XiaoTong6666/FuseHide</strong>（Copyright © 2026 XiaoTong6666），遵循
+            <strong>Apache License 2.0</strong> 许可协议使用并保留原作者署名。
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Applied Snapshot & Detailed Diff Modal -->
+    <div id="diffModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h3 data-i18n="modal_applied_title">已应用内核快照 &amp; 差异对比</h3>
+          <button id="btnCloseDiff" class="icon-btn" type="button" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="diffSummaryBox" class="banner-info"></div>
+          <pre id="appliedSnapshotPre" class="console-box"></pre>
+        </div>
+        <div class="modal-footer">
+          <button id="btnRefreshApplied" class="btn btn-tonal" type="button" data-i18n="btn_refresh_applied">刷新内核快照</button>
+          <button id="btnModalApply" class="btn btn-primary" type="button" data-i18n="btn_apply_now">立即应用</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- Bottom Navigation Bar (4 Tabs matching FuseHide) -->
+    <nav class="bottom-nav" id="bottomNav" role="tablist">
+      <button class="nav-item active" data-tab="home" role="tab" aria-selected="true" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>
+        </svg>
+        <span data-i18n="nav_home">首页</span>
+      </button>
+      <button class="nav-item" data-tab="config" role="tab" aria-selected="false" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+          <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+          <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+          <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+        </svg>
+        <span data-i18n="nav_config">配置</span>
+      </button>
+      <button class="nav-item" data-tab="probe" role="tab" aria-selected="false" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+        </svg>
+        <span data-i18n="nav_probe">探测</span>
+      </button>
+      <button class="nav-item" data-tab="settings" role="tab" aria-selected="false" type="button">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span data-i18n="nav_settings">设置</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
