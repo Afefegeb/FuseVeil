@@ -1,0 +1,40 @@
+FuseVeil — Kernel-level FUSE Storage Visibility Engine
+Copyright (C) 2026-2027 FuseVeil Contributors
+
+========================================================================
+Licensing Summary
+========================================================================
+
+1. Kernel Module (kernel/):
+   Licensed under the GNU General Public License, Version 2.0 only
+   (SPDX-License-Identifier: GPL-2.0-only). See LICENSE and kernel/LICENSE.
+
+2. Shared UAPI Header (include/fuseveil_uapi.h):
+   Dual-licensed under GPL-2.0-only OR Apache-2.0 so both the GPL-2.0-only
+   kernel module and Apache-2.0 userspace components can include it cleanly.
+
+3. Userspace WebUI, Policy Model & Probe Design (module/webroot/, tools/):
+   Licensed under the Apache License, Version 2.0
+   (SPDX-License-Identifier: Apache-2.0). See THIRD_PARTY_LICENSES/APACHE-2.0.txt.
+
+========================================================================
+Third-Party Attributions
+========================================================================
+
+FuseHide (https://github.com/XiaoTong6666/FuseHide)
+  Copyright (C) 2026 XiaoTong6666
+  Licensed under the Apache License, Version 2.0
+
+  FuseVeil's WebUI layout, information architecture (Home / Config /
+  Probe / Settings), Material3 + Miuix dual theme styling, hide policy
+  configuration model (global root entries, nested relative paths,
+  hide-all root/public storage exemptions, per-package rules, draft vs.
+  applied snapshot diff), and Unicode 12.1 Default_Ignorable_Code_Point
+  canonicalization semantics are adapted from and inspired by
+  XiaoTong6666/FuseHide. All modifications for kernel-space enforcement
+  and KernelSU/APatch WebUI delivery are by FuseVeil Contributors.
+
+fgetpriority (https://github.com/Afefegeb/fgetpriority)
+  ARM64 single-instruction atomic BL branch patching and Tier-2 core
+  .text linker alignment tail veneer (raw-veneer) design adapted from
+  the sibling fgetpriority project (GPL-2.0-only).

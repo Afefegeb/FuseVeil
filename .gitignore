@@ -1,0 +1,35 @@
+# Kernel build artifacts
+*.ko
+*.o
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+*.symvers
+*.order
+.tmp_versions/
+modules.order
+Module.symvers
+
+# Userspace / test binaries
+tools/fvctl
+tests/bin/
+*.out
+*.exe
+
+# Module build outputs
+module/ko/
+module/bin/
+module/*.zip
+
+# Local scratch / private notes
+PROJECT_NOTES.md
+
+# Editor / OS clutter
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
