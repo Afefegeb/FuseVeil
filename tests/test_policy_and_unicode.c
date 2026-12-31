@@ -134,6 +134,41 @@ static void test_policy_compile_and_match(void)
 	assert(fv_policy_match_abspath(&view, 10999, "/storage/emulated/0/And\xE2\x80\x8D" "roid/data/com.other", 45) == FV_MATCH_UNICODE_GUARD);
 	assert(fv_policy_match_abspath(&view, 10999, "/storage/emulated/0/Android/o\xE2\x80\x8B" "bb/com.other", 44) == FV_MATCH_UNICODE_GUARD);
 
+	/* Long-path padding (> 512 bytes) with ZWSP and deep subpaths must still be caught */
+	{
+		char padded[1024];
+		size_t pos = 0;
+		int k;
+
+		memcpy(padded + pos, "/storage/emulated/0/And", 23);
+		pos += 23;
+		for (k = 0; k < 200; k++) {
+			memcpy(padded + pos, "\xE2\x80\x8B", 3);
+			pos += 3;
+		}
+		memcpy(padded + pos, "roid/data/com.hidden", 20);
+		pos += 20;
+		padded[pos] = '\0';
+		assert(pos > 600);
+		assert(fv_policy_match_abspath(&view, 10999, padded, pos) == FV_MATCH_UNICODE_GUARD);
+
+		/* Deep subpath (> 600 bytes) under hidden target MT2 */
+		pos = 0;
+		memcpy(padded + pos, "/storage/emulated/0/MT2/", 24);
+		pos += 24;
+		for (k = 0; k < 600; k++)
+			padded[pos++] = 'a';
+		padded[pos] = '\0';
+		assert(fv_policy_match_abspath(&view, 10234, padded, pos) == FV_MATCH_DESCENDANT);
+
+		/* Parent directory st_nlink fast predicate */
+		assert(fv_policy_dir_may_hide_children(&view, 10234, false, "", 0) == true);
+		assert(fv_policy_dir_may_hide_children(&view, 10234, false, "Download", 8) == true);
+		assert(fv_policy_dir_may_hide_children(&view, 10234, false, "DCIM", 4) == false);
+		assert(fv_policy_dir_may_hide_children(&view, 10500, false, "", 0) == true);
+		assert(fv_policy_dir_may_hide_children(&view, 10999, false, "", 0) == false);
+	}
+
 	/* Malformed blob rejection */
 	blob[0] ^= 0xff;
 	assert(fv_policy_init_view(&view, blob, blob_sz) != 0);

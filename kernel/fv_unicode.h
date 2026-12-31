@@ -131,18 +131,24 @@ static inline bool fv_decode_utf8_cp(const uint8_t *data, size_t len, size_t idx
  * Returns written length (excluding NUL), or (size_t)-1 if dst_cap is exceeded.
  * Sets *had_ignorable_out = true if any default-ignorable code point was encountered.
  */
-static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
-					 char *dst, size_t dst_cap,
-					 bool strip_ignorable, bool casefold,
-					 bool normalize_slashes,
-					 bool *had_ignorable_out)
+static inline size_t fv_canonicalize_str_ex(const char *src, size_t src_len,
+					    char *dst, size_t dst_cap,
+					    bool strip_ignorable, bool casefold,
+					    bool normalize_slashes,
+					    bool *had_ignorable_out,
+					    bool *truncated_out)
 {
 	const uint8_t *in = (const uint8_t *)src;
 	size_t i = 0;
 	size_t out_len = 0;
 	bool prev_slash = false;
 	bool had_ign = false;
+	bool trunc = false;
 
+	if (had_ignorable_out)
+		*had_ignorable_out = false;
+	if (truncated_out)
+		*truncated_out = false;
 	if (!dst || dst_cap == 0)
 		return (size_t)-1;
 
@@ -162,8 +168,12 @@ static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
 				prev_slash = false;
 			}
 
-			if (out_len + 1 >= dst_cap)
-				return (size_t)-1;
+			if (out_len + 1 >= dst_cap) {
+				if (!truncated_out)
+					return (size_t)-1;
+				trunc = true;
+				break;
+			}
 			dst[out_len++] = (char)ch;
 			i++;
 			continue;
@@ -179,8 +189,12 @@ static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
 					i += w;
 					continue;
 				}
-				if (out_len + w >= dst_cap)
-					return (size_t)-1;
+				if (out_len + w >= dst_cap) {
+					if (!truncated_out)
+						return (size_t)-1;
+					trunc = true;
+					break;
+				}
 				memcpy(dst + out_len, in + i, w);
 				out_len += w;
 				prev_slash = false;
@@ -190,8 +204,12 @@ static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
 		}
 
 		/* Non-ignorable raw byte (or invalid UTF-8 fallback) */
-		if (out_len + 1 >= dst_cap)
-			return (size_t)-1;
+		if (out_len + 1 >= dst_cap) {
+			if (!truncated_out)
+				return (size_t)-1;
+			trunc = true;
+			break;
+		}
 		dst[out_len++] = (char)b0;
 		prev_slash = false;
 		i++;
@@ -205,7 +223,20 @@ static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
 	dst[out_len] = '\0';
 	if (had_ignorable_out)
 		*had_ignorable_out = had_ign;
+	if (truncated_out)
+		*truncated_out = trunc;
 	return out_len;
+}
+
+static inline size_t fv_canonicalize_str(const char *src, size_t src_len,
+					 char *dst, size_t dst_cap,
+					 bool strip_ignorable, bool casefold,
+					 bool normalize_slashes,
+					 bool *had_ignorable_out)
+{
+	return fv_canonicalize_str_ex(src, src_len, dst, dst_cap,
+				      strip_ignorable, casefold,
+				      normalize_slashes, had_ignorable_out, NULL);
 }
 
 static inline bool fv_is_hex_digit(char c)

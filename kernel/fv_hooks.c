@@ -43,6 +43,7 @@ enum fv_hook_slot_id {
 	FV_SLOT_DO_UNLINKAT,
 	FV_SLOT_DO_RMDIR,
 	FV_SLOT_DO_RENAMEAT2,
+	FV_SLOT_VFS_GETATTR,
 	FV_SLOT_COUNT,
 };
 
@@ -76,6 +77,7 @@ FV_DEFINE_ORIG_STUB(fv_orig_do_mknodat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_unlinkat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
 FV_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
+FV_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
 
 extern int fv_orig_iterate_dir(struct file *file, struct dir_context *ctx);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
@@ -95,6 +97,8 @@ extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
 					 const struct open_flags *op);
 extern int fv_orig_do_unlinkat(int dfd, struct filename *name);
 extern int fv_orig_do_rmdir(int dfd, struct filename *name);
+extern int fv_orig_vfs_getattr(const struct path *path, struct kstat *stat,
+			       u32 request_mask, unsigned int query_flags);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 extern long fv_orig_do_mkdirat(int dfd, const char __user *pathname, umode_t mode);
@@ -287,11 +291,14 @@ static noinline size_t fv_collapse_dot_segments(const char *in, size_t in_len,
 	return out;
 }
 
+/*
+ * Heap scratch for slow-path classification (2 x PATH_MAX = 8KB):
+ * accepts full Linux PATH_MAX (4096B) paths so padding with ///, /./,
+ * or hundreds of zero-width characters can never truncate or bypass matching.
+ */
 struct fv_classify_scratch {
-	char joined[768];
-	char norm[768];
-	char prefix[768];
-	char final_path[768];
+	char buf[PATH_MAX];
+	char norm[PATH_MAX];
 };
 
 /*
@@ -323,8 +330,8 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 	if (!raw_name || raw_name[0] == '\0')
 		return FV_MATCH_NONE;
 
-	raw_len = strnlen(raw_name, FV_MAX_PATH_LEN);
-	if (raw_len == 0 || raw_len >= FV_MAX_PATH_LEN)
+	raw_len = strnlen(raw_name, PATH_MAX);
+	if (raw_len == 0 || raw_len >= PATH_MAX)
 		return FV_MATCH_NONE;
 
 	sc = kmalloc(sizeof(*sc), GFP_KERNEL);
@@ -353,18 +360,18 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 			}
 		}
 
-		if (!base_str || base_len == 0 || base_len + 1 + raw_len >= sizeof(sc->joined)) {
+		if (!base_str || base_len == 0 || base_len + 1 + raw_len >= sizeof(sc->buf)) {
 			kfree(base_buf);
 			kfree(sc);
 			return FV_MATCH_NONE;
 		}
-		memcpy(sc->joined, base_str, base_len);
-		sc->joined[base_len] = '/';
-		memcpy(sc->joined + base_len + 1, raw_name, raw_len);
-		sc->joined[base_len + 1 + raw_len] = '\0';
+		memcpy(sc->buf, base_str, base_len);
+		sc->buf[base_len] = '/';
+		memcpy(sc->buf + base_len + 1, raw_name, raw_len);
+		sc->buf[base_len + 1 + raw_len] = '\0';
 		kfree(base_buf);
 
-		norm_len = fv_collapse_dot_segments(sc->joined, base_len + 1 + raw_len,
+		norm_len = fv_collapse_dot_segments(sc->buf, base_len + 1 + raw_len,
 						    sc->norm, sizeof(sc->norm));
 	}
 
@@ -422,12 +429,12 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 		for (depth = 0; depth < 6 && cut > 1; depth++) {
 			struct path p;
 
-			if (cut >= sizeof(sc->prefix))
+			if (cut >= sizeof(sc->buf))
 				break;
-			memcpy(sc->prefix, sc->norm, cut);
-			sc->prefix[cut] = '\0';
+			memcpy(sc->buf, sc->norm, cut);
+			sc->buf[cut] = '\0';
 
-			if (kern_path(sc->prefix, LOOKUP_FOLLOW, &p) == 0) {
+			if (kern_path(sc->buf, LOOKUP_FOLLOW, &p) == 0) {
 				char *real_buf = NULL;
 				const char *real_p;
 				size_t real_len = 0;
@@ -438,11 +445,11 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 					const char *tail = sc->norm + cut;
 					size_t tail_len = norm_len - cut;
 
-					if (real_len + tail_len < sizeof(sc->final_path)) {
-						memcpy(sc->final_path, real_p, real_len);
-						memcpy(sc->final_path + real_len, tail, tail_len);
-						sc->final_path[real_len + tail_len] = '\0';
-						res = fv_match_abspath_rcu(uid, sc->final_path,
+					if (real_len + tail_len < sizeof(sc->buf)) {
+						memcpy(sc->buf, real_p, real_len);
+						memcpy(sc->buf + real_len, tail, tail_len);
+						sc->buf[real_len + tail_len] = '\0';
+						res = fv_match_abspath_rcu(uid, sc->buf,
 									   real_len + tail_len);
 					}
 					kfree(real_buf);
@@ -621,9 +628,11 @@ static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size
 
 	if (!upath || cap < 2)
 		return -EINVAL;
-	n = strncpy_from_user(kbuf, upath, cap - 1);
+	n = strncpy_from_user(kbuf, upath, cap);
 	if (n <= 0)
 		return -EFAULT;
+	if (n >= (long)cap)
+		return -ENAMETOOLONG;
 	kbuf[n] = '\0';
 	return 0;
 }
@@ -684,8 +693,8 @@ static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
 		goto call_orig;
 
 	if (upath) {
-		kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
-		if (kbuf && fv_copy_user_path(upath, kbuf, FV_MAX_PATH_LEN) != 0) {
+		kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+		if (kbuf && fv_copy_user_path(upath, kbuf, PATH_MAX) != 0) {
 			kfree(kbuf);
 			kbuf = NULL;
 		}
@@ -880,10 +889,10 @@ static noinline long fv_open_user_precheck(uint32_t uid, int interest, bool mut_
 	if (!filename)
 		return 0;
 
-	kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+	kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!kbuf)
 		return 0;
-	if (fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) != 0) {
+	if (fv_copy_user_path(filename, kbuf, PATH_MAX) != 0) {
 		kfree(kbuf);
 		return 0;
 	}
@@ -1114,10 +1123,10 @@ static long fv_hook_do_mkdirat_impl(int dfd, const char __user *pathname, umode_
 		if (interest == 1 && !fv_user_path_maybe_non_ascii(pathname))
 			return fv_orig_do_mkdirat(dfd, pathname, mode);
 		{
-			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+			char *kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
 
 			if (kbuf) {
-				if (fv_copy_user_path(pathname, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				if (fv_copy_user_path(pathname, kbuf, PATH_MAX) == 0 &&
 				    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
 					enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
 
@@ -1155,10 +1164,10 @@ static long fv_hook_do_mknodat_impl(int dfd, const char __user *filename,
 		if (interest == 1 && !fv_user_path_maybe_non_ascii(filename))
 			return fv_orig_do_mknodat(dfd, filename, mode, dev);
 		{
-			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+			char *kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
 
 			if (kbuf) {
-				if (fv_copy_user_path(filename, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				if (fv_copy_user_path(filename, kbuf, PATH_MAX) == 0 &&
 				    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
 					enum fv_match_result res = fv_classify_raw_at(uid, dfd, kbuf);
 
@@ -1200,22 +1209,26 @@ static int fv_hook_do_renameat2_impl(int olddfd, const char __user *oldname,
 		    !fv_user_path_maybe_non_ascii(newname))
 			return fv_orig_do_renameat2(olddfd, oldname, newdfd, newname, flags);
 		{
-			char *kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+			char *kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
 
 			if (kbuf) {
-				if (fv_copy_user_path(oldname, kbuf, FV_MAX_PATH_LEN) == 0 &&
+				if (fv_copy_user_path(oldname, kbuf, PATH_MAX) == 0 &&
 				    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
 				    fv_classify_raw_at(uid, olddfd, kbuf) != FV_MATCH_NONE) {
 					kfree(kbuf);
 					atomic64_inc(&fv_stat_mutation);
 					return -ENOENT;
 				}
-				if (fv_copy_user_path(newname, kbuf, FV_MAX_PATH_LEN) == 0 &&
-				    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
-				    fv_classify_raw_at(uid, newdfd, kbuf) != FV_MATCH_NONE) {
-					kfree(kbuf);
-					atomic64_inc(&fv_stat_mutation);
-					return -ENOENT;
+				if (fv_copy_user_path(newname, kbuf, PATH_MAX) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf))) {
+					enum fv_match_result to_res =
+						fv_classify_raw_at(uid, newdfd, kbuf);
+
+					if (to_res != FV_MATCH_NONE) {
+						kfree(kbuf);
+						atomic64_inc(&fv_stat_mutation);
+						return (to_res == FV_MATCH_EXACT) ? -EACCES : -ENOENT;
+					}
 				}
 				kfree(kbuf);
 			}
@@ -1309,24 +1322,28 @@ static int fv_hook_do_renameat2_impl(int olddfd, struct filename *from,
 	int interest = fv_check_uid_interest(uid, &mut_guard);
 
 	if (unlikely(interest >= 1 && mut_guard)) {
-		bool hit = false;
+		int block_err = 0;
 
 		if (from && !IS_ERR(from) && from->name &&
 		    (interest == 2 || fv_str_has_non_ascii(from->name)) &&
-		    fv_classify_raw_at(uid, olddfd, from->name) != FV_MATCH_NONE)
-			hit = true;
-		else if (to && !IS_ERR(to) && to->name &&
-			 (interest == 2 || fv_str_has_non_ascii(to->name)) &&
-			 fv_classify_raw_at(uid, newdfd, to->name) != FV_MATCH_NONE)
-			hit = true;
+		    fv_classify_raw_at(uid, olddfd, from->name) != FV_MATCH_NONE) {
+			block_err = -ENOENT;
+		} else if (to && !IS_ERR(to) && to->name &&
+			   (interest == 2 || fv_str_has_non_ascii(to->name))) {
+			enum fv_match_result to_res =
+				fv_classify_raw_at(uid, newdfd, to->name);
 
-		if (hit) {
+			if (to_res != FV_MATCH_NONE)
+				block_err = (to_res == FV_MATCH_EXACT) ? -EACCES : -ENOENT;
+		}
+
+		if (block_err) {
 			if (fv_slot_consumes_filename[FV_SLOT_DO_RENAMEAT2]) {
 				fv_call_putname(from);
 				fv_call_putname(to);
 			}
 			atomic64_inc(&fv_stat_mutation);
-			return -ENOENT;
+			return block_err;
 		}
 	}
 	return fv_orig_do_renameat2(olddfd, from, newdfd, to, flags);
@@ -1399,6 +1416,148 @@ FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
 
 	fv_inflight_enter();
 	ret = fv_hook_do_rmdir_impl(dfd, name);
+	fv_inflight_exit();
+	return ret;
+}
+
+/* =========================================================================
+ * Hook 9: vfs_getattr() - keep parent directory st_nlink consistent with
+ *         filtered readdir DT_DIR count (closes st_nlink - 2 side-channel)
+ * ========================================================================= */
+
+struct fv_nlink_ctx {
+	struct dir_context ctx;
+	uint32_t uid;
+	bool is_public;
+	const char *parent_rel;
+	size_t parent_len;
+	unsigned int hidden_dirs;
+	unsigned int seen;
+};
+
+static FV_FILLDIR_RET fv_nlink_count_actor(struct dir_context *ctx, const char *name,
+					   int namlen, loff_t offset, u64 ino,
+					   unsigned int d_type)
+{
+	struct fv_nlink_ctx *nctx = container_of(ctx, struct fv_nlink_ctx, ctx);
+
+	nctx->seen++;
+	if (d_type == DT_DIR && namlen > 0) {
+		struct fv_policy_rcu *pol;
+		bool hide = false;
+
+		rcu_read_lock();
+		pol = rcu_dereference(fv_active_policy);
+		if (pol) {
+			hide = fv_policy_should_hide_dirent(&pol->view, nctx->uid,
+							    nctx->is_public,
+							    nctx->parent_rel,
+							    nctx->parent_len,
+							    name, (size_t)namlen);
+		}
+		rcu_read_unlock();
+
+		if (hide)
+			nctx->hidden_dirs++;
+	}
+	return FV_FILLDIR_CONT;
+}
+
+static noinline unsigned int fv_count_hidden_subdirs(const struct path *dir_path,
+						     uint32_t uid, bool is_public,
+						     const char *rel, size_t rel_len)
+{
+	struct file *dir_file;
+	struct fv_nlink_ctx nctx;
+	unsigned int iters = 0;
+
+	dir_file = dentry_open(dir_path, O_RDONLY | O_DIRECTORY, current_cred());
+	if (IS_ERR(dir_file))
+		return 0;
+
+	memset(&nctx, 0, sizeof(nctx));
+	nctx.ctx.actor = fv_nlink_count_actor;
+	nctx.ctx.pos = 0;
+	nctx.uid = uid;
+	nctx.is_public = is_public;
+	nctx.parent_rel = rel;
+	nctx.parent_len = rel_len;
+
+	while (!signal_pending(current) && iters++ < 1024U) {
+		loff_t before_pos = nctx.ctx.pos;
+		int err;
+
+		nctx.seen = 0;
+		err = fv_orig_iterate_dir(dir_file, &nctx.ctx);
+		if (err < 0 || nctx.seen == 0 || nctx.ctx.pos == before_pos)
+			break;
+	}
+
+	fput(dir_file);
+	return nctx.hidden_dirs;
+}
+
+static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
+				    u32 request_mask, unsigned int query_flags)
+{
+	int ret = fv_orig_vfs_getattr(path, stat, request_mask, query_flags);
+	uint32_t uid;
+	char *pbuf = NULL;
+	const char *p;
+	size_t plen = 0;
+	bool is_public = false;
+	const char *rel = NULL;
+	size_t rel_len = 0;
+	bool may_hide = false;
+	struct fv_policy_rcu *pol;
+
+	if (ret != 0 || !path || !stat || !S_ISDIR(stat->mode) || stat->nlink <= 2U)
+		return ret;
+
+	if (!(request_mask & STATX_NLINK))
+		return ret;
+
+	uid = fv_current_uid_val();
+	if (likely(fv_check_uid_interest(uid, NULL) < 2))
+		return ret;
+
+	p = fv_path_to_str_alloc(path, &pbuf, &plen);
+	if (!p || !fv_extract_storage_root(p, plen, &is_public, &rel, &rel_len)) {
+		kfree(pbuf);
+		return ret;
+	}
+
+	rcu_read_lock();
+	pol = rcu_dereference(fv_active_policy);
+	if (pol) {
+		may_hide = fv_policy_dir_may_hide_children(&pol->view, uid, is_public,
+							   rel, rel_len);
+	}
+	rcu_read_unlock();
+
+	if (may_hide) {
+		unsigned int hidden_dirs =
+			fv_count_hidden_subdirs(path, uid, is_public, rel, rel_len);
+
+		if (hidden_dirs > 0) {
+			if (stat->nlink > 2U + hidden_dirs)
+				stat->nlink -= hidden_dirs;
+			else
+				stat->nlink = 2U;
+		}
+	}
+
+	kfree(pbuf);
+	return ret;
+}
+
+FV_HOOK_NO_TAIL int fv_hook_vfs_getattr(const struct path *path, struct kstat *stat,
+					u32 request_mask, unsigned int query_flags)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_vfs_getattr_impl(path, stat, request_mask, query_flags);
 	fv_inflight_exit();
 	return ret;
 }

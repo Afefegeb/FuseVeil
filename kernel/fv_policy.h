@@ -298,7 +298,7 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 {
 	char canon[FV_MAX_PATH_LEN];
 	size_t canon_len;
-	bool strip_ign, casefold;
+	bool strip_ign, casefold, truncated = false;
 	const struct fv_uid_rule_desc *rule;
 	const char *slash;
 	uint32_t first_len, first_hash;
@@ -335,14 +335,14 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 	strip_ign = (flags & FV_FLAG_STRIP_IGNORABLES) != 0;
 	casefold = (flags & FV_FLAG_CASEFOLD_MATCH) != 0;
 
-	canon_len = fv_canonicalize_str(rel_path, rel_len, canon, sizeof(canon),
-					strip_ign, casefold, true, NULL);
+	canon_len = fv_canonicalize_str_ex(rel_path, rel_len, canon, sizeof(canon),
+					   strip_ign, casefold, true, NULL, &truncated);
 	if (canon_len == (size_t)-1 || canon_len == 0)
 		return FV_MATCH_NONE;
 
 	slash = (const char *)memchr(canon, '/', canon_len);
-	has_slash = (slash != NULL);
-	first_len = has_slash ? (uint32_t)(slash - canon) : (uint32_t)canon_len;
+	has_slash = (slash != NULL) || truncated;
+	first_len = slash ? (uint32_t)(slash - canon) : (uint32_t)canon_len;
 	first_hash = fv_fnv1a_32(canon, first_len);
 
 	if (!is_public) {
@@ -425,6 +425,103 @@ fv_policy_should_hide_dirent(const struct fv_policy_view *pol,
 	joined[total] = '\0';
 
 	return fv_policy_match_relpath(pol, uid, is_public, joined, total) != FV_MATCH_NONE;
+}
+
+static inline bool
+fv_entry_range_hides_direct_child(const struct fv_policy_view *pol,
+				  uint32_t off, uint32_t cnt,
+				  const char *parent_canon, size_t parent_len)
+{
+	uint32_t i;
+
+	for (i = 0; i < cnt; i++) {
+		const struct fv_path_entry *e = &pol->entries[off + i];
+		const char *es = pol->strtab + e->str_off;
+
+		if (parent_len == 0) {
+			if (e->kind == FV_ENTRY_ROOT_NAME)
+				return true;
+		} else if (e->kind == FV_ENTRY_REL_PATH &&
+			   e->str_len > parent_len + 1 &&
+			   es[parent_len] == '/' &&
+			   memcmp(es, parent_canon, parent_len) == 0 &&
+			   memchr(es + parent_len + 1, '/', e->str_len - parent_len - 1) == NULL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Fast predicate for vfs_getattr st_nlink adjustment: returns true only when
+ * `parent_rel` under a storage root can hide at least one direct child entry
+ * for `uid` (either storage root with hide-all/root targets, or exact parent
+ * of a configured relative-path target).
+ */
+FV_POLICY_FN bool
+fv_policy_dir_may_hide_children(const struct fv_policy_view *pol,
+				uint32_t uid, bool is_public,
+				const char *parent_rel, size_t parent_len)
+{
+	const struct fv_uid_rule_desc *rule;
+	uint32_t flags;
+	bool hide_all;
+
+	if (!pol || !pol->hdr)
+		return false;
+	flags = pol->hdr->flags;
+	if (!(flags & FV_FLAG_ENABLED))
+		return false;
+
+	rule = fv_policy_find_rule(pol, uid);
+	if (!rule)
+		return false;
+
+	if (parent_len == 0) {
+		if (!is_public) {
+			hide_all = ((rule->flags & FV_UID_FLAG_HIDE_ALL_ROOT) != 0) ||
+				   (((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) != 0) &&
+				    ((flags & FV_FLAG_HIDE_ALL_ROOT) != 0));
+		} else {
+			hide_all = ((rule->flags & FV_UID_FLAG_HIDE_ALL_PUBLIC) != 0) ||
+				   (((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) != 0) &&
+				    ((flags & FV_FLAG_HIDE_ALL_PUBLIC) != 0));
+		}
+		if (hide_all)
+			return true;
+		if (rule->targets_cnt > 0 &&
+		    fv_entry_range_hides_direct_child(pol, rule->targets_off,
+						      rule->targets_cnt, NULL, 0))
+			return true;
+		if ((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) && pol->hdr->global_targets_cnt > 0 &&
+		    fv_entry_range_hides_direct_child(pol, pol->hdr->global_targets_off,
+						      pol->hdr->global_targets_cnt, NULL, 0))
+			return true;
+		return false;
+	}
+
+	{
+		char canon[FV_MAX_PATH_LEN];
+		size_t canon_len;
+		bool strip_ign = (flags & FV_FLAG_STRIP_IGNORABLES) != 0;
+		bool casefold = (flags & FV_FLAG_CASEFOLD_MATCH) != 0;
+
+		canon_len = fv_canonicalize_str(parent_rel, parent_len, canon, sizeof(canon),
+						strip_ign, casefold, true, NULL);
+		if (canon_len == (size_t)-1 || canon_len == 0)
+			return false;
+
+		if (rule->targets_cnt > 0 &&
+		    fv_entry_range_hides_direct_child(pol, rule->targets_off,
+						      rule->targets_cnt, canon, canon_len))
+			return true;
+		if ((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) && pol->hdr->global_targets_cnt > 0 &&
+		    fv_entry_range_hides_direct_child(pol, pol->hdr->global_targets_off,
+						      pol->hdr->global_targets_cnt, canon, canon_len))
+			return true;
+	}
+
+	return false;
 }
 
 #endif /* _FV_POLICY_H */

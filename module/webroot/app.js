@@ -27,6 +27,7 @@ const HOOK_NAMES = [
   { bit: 1 << 5, name: 'do_unlinkat' },
   { bit: 1 << 6, name: 'do_rmdir' },
   { bit: 1 << 7, name: 'do_renameat2' },
+  { bit: 1 << 11, name: 'vfs_getattr' },
 ];
 
 const I18N = {

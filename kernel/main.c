@@ -673,6 +673,10 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 		       !strstarts(sym, "filename_renameat2") &&
 		       strstr(sym, "rename") != NULL;
 
+	case FV_SLOT_VFS_GETATTR:
+		/* Only hook userspace stat/fstat/fstatat/statx paths (no inode lock held) */
+		return !strstarts(sym, "vfs_getattr") && strstr(sym, "stat") != NULL;
+
 	default:
 		return false;
 	}
@@ -864,6 +868,15 @@ static int fv_install_all_hooks(void)
 			.sym_names = { "do_renameat2", "filename_renameat2" },
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_renameat2,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_renameat2,
+		},
+		[FV_SLOT_VFS_GETATTR] = {
+			.slot = FV_SLOT_VFS_GETATTR,
+			.hook_bit = FV_HOOK_VFS_GETATTR,
+			.required = false,
+			.check_putname = false,
+			.sym_names = { "vfs_getattr", NULL },
+			.orig_stub_addr = (uintptr_t)&fv_orig_vfs_getattr,
+			.hook_fn_addr = (uintptr_t)&fv_hook_vfs_getattr,
 		},
 	};
 
