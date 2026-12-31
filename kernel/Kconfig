@@ -1,0 +1,6 @@
+config FUSEVEIL
+	tristate "FuseVeil kernel VFS/FUSE storage visibility policy engine"
+	depends on ARM64
+	default m
+	help
+	  Per-UID shared storage visibility policy engine for Android FUSE mounts.

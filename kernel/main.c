@@ -1,0 +1,996 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * FuseVeil kernel module entry point: ARM64 branch patching, multi-slot
+ * Tier-2 .text linker alignment veneer pool, and safe module lifecycle.
+ *
+ * Copyright (C) 2026-2027 FuseVeil Contributors
+ */
+
+#include "kernel.h"
+
+#if !defined(__aarch64__)
+#error "FuseVeil kernel module targets ARM64 (aarch64) only"
+#endif
+
+#ifdef pr_fmt
+#undef pr_fmt
+#define pr_fmt(fmt) "fuseveil: " fmt
+#endif
+
+/* =========================================================================
+ * Runtime-resolved kernel helpers for out-of-tree GKI LKM
+ * ========================================================================= */
+
+static uintptr_t aarch64_insn_patch_text_fn = 0;
+static __nocfi int fv_insn_patch_text(void *addrs[], u32 insns[], int cnt)
+{
+	fv_assume(!!aarch64_insn_patch_text_fn);
+	return ((int (*)(void *[], u32 [], int))aarch64_insn_patch_text_fn)(addrs, insns, cnt);
+}
+#define aarch64_insn_patch_text fv_insn_patch_text
+
+static uintptr_t aarch64_insn_gen_branch_imm_fn = 0;
+static __nocfi u32 fv_insn_gen_branch_imm(unsigned long pc, unsigned long addr,
+					  enum aarch64_insn_branch_type type)
+{
+	fv_assume(!!aarch64_insn_gen_branch_imm_fn);
+	return ((u32 (*)(unsigned long, unsigned long, enum aarch64_insn_branch_type))
+		aarch64_insn_gen_branch_imm_fn)(pc, addr, type);
+}
+#define aarch64_insn_gen_branch_imm fv_insn_gen_branch_imm
+
+static uintptr_t kallsyms_lookup_name_fn = 0;
+static __nocfi unsigned long fv_kallsyms_lookup_name(const char *name)
+{
+	fv_assume(!!kallsyms_lookup_name_fn);
+	return ((unsigned long (*)(const char *))kallsyms_lookup_name_fn)(name);
+}
+#define kallsyms_lookup_name fv_kallsyms_lookup_name
+
+module_param(kallsyms_lookup_name_fn, ulong, 0000);
+MODULE_PARM_DESC(kallsyms_lookup_name_fn, "Optional kallsyms_lookup_name address");
+
+static bool force_veneer = false;
+module_param(force_veneer, bool, 0444);
+MODULE_PARM_DESC(force_veneer, "Force Tier-2 core .text linker alignment veneer pool");
+
+static uintptr_t synchronize_rcu_tasks_fn = 0;
+static __nocfi void fv_synchronize_rcu_tasks(void)
+{
+	if (synchronize_rcu_tasks_fn) {
+		((void (*)(void))synchronize_rcu_tasks_fn)();
+		synchronize_rcu();
+	} else {
+		synchronize_rcu();
+		msleep(20);
+	}
+}
+
+static int fv_lookup_size_offset(unsigned long addr, unsigned long *sym_size,
+				 unsigned long *sym_off)
+{
+	char buf[KSYM_SYMBOL_LEN];
+	char *c_sz, *c_sp, *c_off;
+	unsigned long u_sz, u_off;
+
+	if (!addr || !sym_size || !sym_off)
+		return 0;
+	if (sprint_symbol(buf, addr) <= 0)
+		return 0;
+
+	c_sz = strchr(buf, '/');
+	if (!c_sz)
+		return 0;
+	c_sp = strchr(c_sz + 1, ' ');
+	if (c_sp)
+		*c_sp = '\0';
+	if (kstrtoul(c_sz + 1, 0, &u_sz))
+		return 0;
+	*c_sz = '\0';
+
+	c_off = strchr(buf, '+');
+	if (!c_off)
+		return 0;
+	if (kstrtoul(c_off + 1, 0, &u_off))
+		return 0;
+
+	*sym_size = u_sz;
+	*sym_off = u_off;
+	return 1;
+}
+
+static size_t fv_get_ksym_size(uintptr_t addr, size_t fallback)
+{
+	unsigned long sz = 0, off = 0;
+
+	if (fv_lookup_size_offset(addr, &sz, &off) && sz > off)
+		return (size_t)(sz - off);
+	return fallback;
+}
+
+#include "arm64_branch_patch.h"
+#include "fv_hooks.c"
+
+/* =========================================================================
+ * kallsyms bootstrap
+ * ========================================================================= */
+
+static int fv_bootstrap_kallsyms(uintptr_t anchor)
+{
+	const int max_iter = 400000;
+	const char prefix[] = "kallsyms_lookup_name+";
+	char buf[KSYM_SYMBOL_LEN];
+	uint32_t ibuf;
+	uintptr_t curr = anchor;
+	bool up = true;
+	int iter = 0;
+
+	while (iter < max_iter) {
+		if (!copy_from_kernel_nofault(&ibuf, (void *)curr, sizeof(ibuf)) &&
+		    sprint_symbol(buf, curr) >= (int)sizeof(prefix) &&
+		    strstarts(buf, prefix)) {
+			char *sl = strchr(buf, '/');
+			char *pl;
+			unsigned long offset = 0;
+
+			if (sl) {
+				*sl = '\0';
+				pl = strchr(buf, '+');
+				if (pl && !kstrtoul(pl + 1, 0, &offset)) {
+					uintptr_t base = curr - offset;
+
+					if (sprint_symbol(buf, base) > 0 && strstr(buf, "+0x0")) {
+						WRITE_ONCE(kallsyms_lookup_name_fn, base);
+						smp_mb();
+						pr_info("resolved kallsyms_lookup_name at 0x%lx (iter=%d)\n",
+							base, iter);
+						return 0;
+					}
+				}
+			}
+		}
+
+		if (up) {
+			iter++;
+			curr = anchor + (uintptr_t)sizeof(uint32_t) * 16U * (uintptr_t)iter;
+			up = false;
+		} else {
+			curr = anchor - (uintptr_t)sizeof(uint32_t) * 16U * (uintptr_t)iter;
+			up = true;
+		}
+	}
+
+	pr_err("failed to locate kallsyms_lookup_name near 0x%lx\n", anchor);
+	return -ERANGE;
+}
+
+static int fv_bootstrap_symbols(void)
+{
+	char buf[KSYM_SYMBOL_LEN];
+
+	if (kallsyms_lookup_name_fn) {
+		if (sprint_symbol(buf, kallsyms_lookup_name_fn) > 0 &&
+		    (strstarts(buf, "kallsyms_lookup_name+0x0/") ||
+		     strcmp(buf, "kallsyms_lookup_name+0x0") == 0)) {
+			pr_info("using kallsyms_lookup_name param 0x%lx\n",
+				kallsyms_lookup_name_fn);
+			goto resolve;
+		}
+		kallsyms_lookup_name_fn = 0;
+	}
+
+	if (fv_bootstrap_kallsyms(fv_unwrap_cfi_jt((uintptr_t)&sprint_symbol)))
+		return -ENOENT;
+
+resolve:
+	aarch64_insn_gen_branch_imm_fn = kallsyms_lookup_name("aarch64_insn_gen_branch_imm");
+	aarch64_insn_patch_text_fn = kallsyms_lookup_name("aarch64_insn_patch_text");
+	synchronize_rcu_tasks_fn = kallsyms_lookup_name("synchronize_rcu_tasks");
+	fv_putname_fn = fv_unwrap_cfi_jt(kallsyms_lookup_name("putname"));
+	smp_mb();
+
+	if (!aarch64_insn_patch_text_fn || !aarch64_insn_gen_branch_imm_fn) {
+		pr_err("required arm64 text patching symbols unavailable\n");
+		return -ENOENT;
+	}
+	return 0;
+}
+
+/* =========================================================================
+ * Module-local original-function trampoline patching
+ * ========================================================================= */
+
+struct fv_orig_stub_state {
+	uintptr_t site;
+	unsigned int insn_cnt;
+};
+
+static struct fv_orig_stub_state fv_orig_stubs[FV_SLOT_COUNT];
+
+static int fv_patch_orig_stub(enum fv_hook_slot_id slot, uintptr_t stub_sym,
+			      uintptr_t target_addr)
+{
+	uintptr_t stub_entry = fv_unwrap_cfi_jt(stub_sym);
+	uintptr_t site = stub_entry + sizeof(uint32_t); /* right after hint #34 */
+	ptrdiff_t delta = (ptrdiff_t)target_addr - (ptrdiff_t)site;
+	void *addrs[FV_ORIG_STUB_MAX_INSNS];
+	uint32_t insns[FV_ORIG_STUB_MAX_INSNS];
+	unsigned int cnt, i;
+	int ret;
+
+	if (__builtin_labs(delta) < FV_BL_MAX_DELTA) {
+		insns[0] = aarch64_insn_gen_branch_imm(site, target_addr,
+						       AARCH64_INSN_BRANCH_NOLINK);
+		if (insns[0] == AARCH64_BREAK_FAULT)
+			return -EINVAL;
+		cnt = 1U;
+	} else {
+		fv_arm64_emit_mov64(insns, 16U, (uint64_t)target_addr);
+		insns[4] = FV_AARCH64_BR_X16;
+		cnt = 5U;
+	}
+
+	for (i = 0; i < cnt; i++) {
+		uint32_t cur = 0;
+		uintptr_t addr = site + i * sizeof(uint32_t);
+
+		if (copy_from_kernel_nofault(&cur, (void *)addr, sizeof(cur)) ||
+		    cur != FV_AARCH64_NOP)
+			return -EFAULT;
+		addrs[i] = (void *)addr;
+	}
+
+	ret = aarch64_insn_patch_text(addrs, insns, (int)cnt);
+	if (ret)
+		return ret;
+
+	fv_orig_stubs[slot].site = site;
+	fv_orig_stubs[slot].insn_cnt = cnt;
+	return 0;
+}
+
+static void fv_unpatch_all_orig_stubs(void)
+{
+	unsigned int s, i;
+
+	for (s = 0; s < FV_SLOT_COUNT; s++) {
+		void *addrs[FV_ORIG_STUB_MAX_INSNS];
+		uint32_t insns[FV_ORIG_STUB_MAX_INSNS];
+		unsigned int cnt = fv_orig_stubs[s].insn_cnt;
+
+		if (!fv_orig_stubs[s].site || !cnt || cnt > FV_ORIG_STUB_MAX_INSNS)
+			continue;
+		for (i = 0; i < cnt; i++) {
+			addrs[i] = (void *)(fv_orig_stubs[s].site + i * sizeof(uint32_t));
+			insns[i] = FV_AARCH64_NOP;
+		}
+		aarch64_insn_patch_text(addrs, insns, (int)cnt);
+		fv_orig_stubs[s].site = 0;
+		fv_orig_stubs[s].insn_cnt = 0;
+	}
+}
+
+/* =========================================================================
+ * Multi-slot Tier-2 core .text linker alignment tail veneer pool
+ * ========================================================================= */
+
+#define FV_VENEER_MAX_GAP_BYTES     (2UL << 20)
+#define FV_VENEER_MAX_SCAN_BYTES    65536U
+
+struct fv_addr_range {
+	uintptr_t start;
+	uintptr_t end;
+};
+
+struct fv_veneer_ctx {
+	uintptr_t stext;
+	uintptr_t etext;
+	uintptr_t anchor;
+	struct fv_addr_range excl[5];
+	unsigned int excl_cnt;
+};
+
+static uintptr_t fv_veneer_pool_base = 0;
+static unsigned int fv_veneer_pool_slots = 0;
+static uint32_t fv_veneer_orig_fill = 0;
+
+static void fv_veneer_add_excl(struct fv_veneer_ctx *ctx, uintptr_t start, uintptr_t end)
+{
+	if (!start || start >= ctx->etext || ctx->excl_cnt >= ARRAY_SIZE(ctx->excl))
+		return;
+	if (!end)
+		end = (ctx->etext - start < 65536U) ? ctx->etext : (start + 65536U);
+	if (end <= start)
+		return;
+	ctx->excl[ctx->excl_cnt].start = start;
+	ctx->excl[ctx->excl_cnt].end = end;
+	ctx->excl_cnt++;
+}
+
+static bool fv_veneer_overlaps_excl(const struct fv_veneer_ctx *ctx,
+				    uintptr_t start, uintptr_t end)
+{
+	unsigned int i;
+
+	for (i = 0; i < ctx->excl_cnt; i++) {
+		if (start < ctx->excl[i].end && end > ctx->excl[i].start)
+			return true;
+	}
+	return false;
+}
+
+static bool fv_is_empty_symbol_gap(uintptr_t gap_start, uintptr_t gap_end)
+{
+	unsigned long sz = 0, off = 0;
+
+	if (!gap_start || !gap_end || gap_end <= gap_start ||
+	    (gap_end - gap_start) > FV_VENEER_MAX_GAP_BYTES)
+		return false;
+	if (!fv_lookup_size_offset(gap_start, &sz, &off))
+		return false;
+	return off == 0 && gap_start + sz == gap_end;
+}
+
+static bool fv_veneer_scan_block_fill(const struct fv_veneer_ctx *ctx,
+				      uintptr_t gap_start, uintptr_t gap_end,
+				      size_t lead_guard, size_t block_bytes,
+				      bool require_sym_end_at_etext,
+				      uint32_t want_fill, uintptr_t *base_out)
+{
+	uintptr_t scan_floor = gap_start;
+	uintptr_t base;
+
+	if (!gap_start || !gap_end || gap_end <= gap_start)
+		return false;
+	if (gap_start < ctx->stext || gap_end > ctx->etext)
+		return false;
+	if ((gap_end - gap_start) < lead_guard + block_bytes)
+		return false;
+	if ((gap_end - gap_start) > FV_VENEER_MAX_SCAN_BYTES)
+		scan_floor = gap_end - FV_VENEER_MAX_SCAN_BYTES;
+
+	base = (gap_end - block_bytes) & ~(uintptr_t)(FV_VENEER_SLOT_STRIDE - 1U);
+	while (base >= scan_floor + lead_guard) {
+		uintptr_t win_start = base - lead_guard;
+		uintptr_t win_end = base + block_bytes;
+		uintptr_t p;
+		bool ok = true;
+
+		if (fv_veneer_overlaps_excl(ctx, win_start, win_end))
+			goto next_slot;
+
+		if (ctx->anchor &&
+		    (__builtin_labs((ptrdiff_t)base - (ptrdiff_t)ctx->anchor) >= FV_BL_MAX_DELTA ||
+		     __builtin_labs((ptrdiff_t)win_end - (ptrdiff_t)ctx->anchor) >= FV_BL_MAX_DELTA))
+			goto next_slot;
+
+		if (require_sym_end_at_etext) {
+			unsigned long sym_sz = 0, sym_off = 0;
+
+			if (!fv_lookup_size_offset(base, &sym_sz, &sym_off) ||
+			    sym_off < lead_guard ||
+			    (base - sym_off) + sym_sz != ctx->etext)
+				goto next_slot;
+		}
+
+		for (p = win_start; p < win_end; p += sizeof(uint32_t)) {
+			uint32_t w = 0;
+
+			if (copy_from_kernel_nofault(&w, (void *)p, sizeof(w)) || w != want_fill) {
+				ok = false;
+				break;
+			}
+		}
+
+		if (ok) {
+			*base_out = base;
+			return true;
+		}
+
+next_slot:
+		if (base < FV_VENEER_SLOT_STRIDE)
+			break;
+		base -= FV_VENEER_SLOT_STRIDE;
+	}
+
+	return false;
+}
+
+static bool fv_veneer_scan_block(const struct fv_veneer_ctx *ctx,
+				 uintptr_t gap_start, uintptr_t gap_end,
+				 size_t lead_guard, size_t block_bytes,
+				 bool require_sym_end_at_etext,
+				 uintptr_t *base_out, uint32_t *fill_out)
+{
+	if (fv_veneer_scan_block_fill(ctx, gap_start, gap_end, lead_guard, block_bytes,
+				      require_sym_end_at_etext, 0U, base_out)) {
+		*fill_out = 0U;
+		return true;
+	}
+	if (fv_veneer_scan_block_fill(ctx, gap_start, gap_end, lead_guard, block_bytes,
+				      require_sym_end_at_etext, FV_AARCH64_NOP, base_out)) {
+		*fill_out = FV_AARCH64_NOP;
+		return true;
+	}
+	return false;
+}
+
+static int fv_veneer_pool_install(uintptr_t anchor_addr,
+				  const uintptr_t *hook_targets,
+				  unsigned int slot_cnt,
+				  uintptr_t *veneer_addrs_out)
+{
+	struct fv_veneer_ctx ctx = { 0 };
+	uintptr_t hyp_idmap_start = kallsyms_lookup_name("__hyp_idmap_text_start");
+	uintptr_t hyp_start = kallsyms_lookup_name("__hyp_text_start");
+	uintptr_t hyp_end = kallsyms_lookup_name("__hyp_text_end");
+	uintptr_t kprobes_end = kallsyms_lookup_name("__kprobes_text_end");
+	uintptr_t idmap_start = kallsyms_lookup_name("__idmap_text_start");
+	uintptr_t idmap_end = kallsyms_lookup_name("__idmap_text_end");
+	uintptr_t tramp_start = kallsyms_lookup_name("__entry_tramp_text_start");
+	uintptr_t tramp_end = kallsyms_lookup_name("__entry_tramp_text_end");
+	uintptr_t hib_start = kallsyms_lookup_name("__hibernate_exit_text_start");
+	uintptr_t hib_end = kallsyms_lookup_name("__hibernate_exit_text_end");
+	size_t block_bytes;
+	uintptr_t base = 0;
+	uint32_t orig_fill = 0;
+	bool found = false;
+	const char *region = NULL;
+	unsigned int s, i;
+
+	if (!slot_cnt || slot_cnt > FV_MAX_VENEER_SLOTS)
+		return -EINVAL;
+
+	block_bytes = (size_t)slot_cnt * FV_VENEER_SLOT_STRIDE;
+	ctx.stext = kallsyms_lookup_name("_stext");
+	ctx.etext = kallsyms_lookup_name("_etext");
+	ctx.anchor = anchor_addr;
+
+	if (!ctx.stext || !ctx.etext || ctx.etext <= ctx.stext || (ctx.etext & 0xfffU) != 0U)
+		return -ENOENT;
+
+	fv_veneer_add_excl(&ctx, hyp_idmap_start, hyp_end);
+	fv_veneer_add_excl(&ctx, hyp_start, hyp_end);
+	fv_veneer_add_excl(&ctx, idmap_start, idmap_end);
+	fv_veneer_add_excl(&ctx, tramp_start, tramp_end);
+	fv_veneer_add_excl(&ctx, hib_start, hib_end);
+
+	if (!found && fv_is_empty_symbol_gap(hyp_end, ctx.etext)) {
+		found = fv_veneer_scan_block(&ctx, hyp_end, ctx.etext, 32U, block_bytes,
+					     false, &base, &orig_fill);
+		if (found)
+			region = "hyp_end.._etext";
+	}
+
+	if (!found) {
+		uintptr_t hyp_begin = hyp_idmap_start ? hyp_idmap_start : hyp_start;
+
+		if (fv_is_empty_symbol_gap(kprobes_end, hyp_begin)) {
+			found = fv_veneer_scan_block(&ctx, kprobes_end, hyp_begin, 32U,
+						     block_bytes, false, &base, &orig_fill);
+			if (found)
+				region = "kprobes_end..hyp_start";
+		}
+	}
+
+	if (!found && !hyp_end && fv_is_empty_symbol_gap(kprobes_end, ctx.etext)) {
+		found = fv_veneer_scan_block(&ctx, kprobes_end, ctx.etext, 32U,
+					     block_bytes, false, &base, &orig_fill);
+		if (found)
+			region = "kprobes_end.._etext";
+	}
+
+	if (!found) {
+		uintptr_t floor = (ctx.etext > FV_VENEER_MAX_SCAN_BYTES &&
+				   ctx.etext - FV_VENEER_MAX_SCAN_BYTES > ctx.stext)
+			? (ctx.etext - FV_VENEER_MAX_SCAN_BYTES) : ctx.stext;
+
+		for (i = 0; i < ctx.excl_cnt; i++) {
+			if (ctx.excl[i].end > floor && ctx.excl[i].end < ctx.etext)
+				floor = ctx.excl[i].end;
+		}
+		if (hyp_end && hyp_end < ctx.etext && hyp_end > floor)
+			floor = hyp_end;
+
+		found = fv_veneer_scan_block(&ctx, floor, ctx.etext, 96U, block_bytes,
+					     true, &base, &orig_fill);
+		if (found)
+			region = "etext_tail";
+	}
+
+	if (!found) {
+		pr_err("no verified linker alignment padding for %u veneer slots\n", slot_cnt);
+		return -ENOSPC;
+	}
+
+	for (s = 0; s < slot_cnt; s++) {
+		uintptr_t slot_addr = base + (uintptr_t)s * FV_VENEER_SLOT_STRIDE;
+		void *addrs[FV_VENEER_INSNS];
+		uint32_t insns[FV_VENEER_INSNS];
+		int ret;
+
+		if (!hook_targets[s]) {
+			veneer_addrs_out[s] = 0;
+			continue;
+		}
+		fv_arm64_build_veneer(insns, (uint64_t)hook_targets[s]);
+		for (i = 0; i < FV_VENEER_INSNS; i++)
+			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
+		ret = aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+		if (ret) {
+			/* Partial rollback */
+			while (s > 0) {
+				unsigned int k = --s;
+				uintptr_t prev = base + (uintptr_t)k * FV_VENEER_SLOT_STRIDE;
+
+				if (!hook_targets[k])
+					continue;
+				for (i = 0; i < FV_VENEER_INSNS; i++) {
+					addrs[i] = (void *)(prev + i * sizeof(uint32_t));
+					insns[i] = orig_fill;
+				}
+				aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+			}
+			return ret;
+		}
+		veneer_addrs_out[s] = slot_addr;
+	}
+
+	fv_veneer_pool_base = base;
+	fv_veneer_pool_slots = slot_cnt;
+	fv_veneer_orig_fill = orig_fill;
+	WRITE_ONCE(fv_installed_veneers, slot_cnt);
+	pr_info("installed %u Tier-2 veneers at 0x%lx (%s, fill=0x%08x)\n",
+		slot_cnt, base, region, orig_fill);
+	return 0;
+}
+
+static void fv_veneer_pool_unpatch(void)
+{
+	unsigned int s, i;
+
+	if (!fv_veneer_pool_base || !fv_veneer_pool_slots)
+		return;
+
+	for (s = 0; s < fv_veneer_pool_slots; s++) {
+		uintptr_t slot_addr = fv_veneer_pool_base + (uintptr_t)s * FV_VENEER_SLOT_STRIDE;
+		void *addrs[FV_VENEER_INSNS];
+		uint32_t insns[FV_VENEER_INSNS];
+
+		for (i = 0; i < FV_VENEER_INSNS; i++) {
+			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
+			insns[i] = fv_veneer_orig_fill;
+		}
+		aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+	}
+
+	fv_veneer_pool_base = 0;
+	fv_veneer_pool_slots = 0;
+	fv_veneer_orig_fill = 0;
+	WRITE_ONCE(fv_installed_veneers, 0);
+}
+
+/* =========================================================================
+ * Hook specification table & callsite patching / rollback
+ * ========================================================================= */
+
+#define FV_MAX_CALLSITES_PER_HOOK 12U
+#define FV_MAX_PATCHED_RECORDS    64U
+#define FV_ESTIMATE_SYM_SZ        (512U * 4U)
+
+struct fv_hook_spec {
+	enum fv_hook_slot_id slot;
+	uint32_t hook_bit;
+	bool required;
+	bool check_putname;
+	const char *sym_names[2];
+	const char *callers[FV_MAX_CALLSITES_PER_HOOK];
+	uintptr_t orig_stub_addr;
+	uintptr_t hook_fn_addr;
+};
+
+struct fv_patched_record {
+	uintptr_t callsite;
+	size_t size;
+	uintptr_t orig_target;
+	uintptr_t branch_target;
+};
+
+static struct fv_patched_record fv_patched_records[FV_MAX_PATCHED_RECORDS];
+static unsigned int fv_patched_record_cnt = 0;
+
+static bool fv_record_exists(uintptr_t callsite, uintptr_t orig_target)
+{
+	unsigned int i;
+
+	for (i = 0; i < fv_patched_record_cnt; i++) {
+		if (fv_patched_records[i].callsite == callsite &&
+		    fv_patched_records[i].orig_target == orig_target)
+			return true;
+	}
+	return false;
+}
+
+static int fv_patch_one_target(uintptr_t callsite, size_t sz,
+			       uintptr_t sym_primary, uintptr_t sym_alt,
+			       uintptr_t branch_target, unsigned int *total_out)
+{
+	unsigned int patched = 0;
+	int ret;
+
+	if (fv_patched_record_cnt >= FV_MAX_PATCHED_RECORDS)
+		return -ENOSPC;
+
+	if (!fv_record_exists(callsite, sym_primary)) {
+		ret = fv_arm64_branch_patch(callsite, (ptrdiff_t)sz, sym_primary,
+					    branch_target, FV_BRANCH_TYPE_B_OR_BL, &patched);
+		if (!ret) {
+			fv_patched_records[fv_patched_record_cnt++] = (struct fv_patched_record){
+				.callsite = callsite,
+				.size = sz,
+				.orig_target = sym_primary,
+				.branch_target = branch_target,
+			};
+			*total_out += patched;
+			return 0;
+		}
+		if (ret != -ENOENT)
+			return ret;
+	}
+
+	if (sym_alt && sym_alt != sym_primary && !fv_record_exists(callsite, sym_alt)) {
+		ret = fv_arm64_branch_patch(callsite, (ptrdiff_t)sz, sym_alt,
+					    branch_target, FV_BRANCH_TYPE_B_OR_BL, &patched);
+		if (!ret) {
+			fv_patched_records[fv_patched_record_cnt++] = (struct fv_patched_record){
+				.callsite = callsite,
+				.size = sz,
+				.orig_target = sym_alt,
+				.branch_target = branch_target,
+			};
+			*total_out += patched;
+			return 0;
+		}
+		return ret;
+	}
+
+	return -ENOENT;
+}
+
+static void fv_rollback_all_callsites(void)
+{
+	while (fv_patched_record_cnt > 0) {
+		struct fv_patched_record *r = &fv_patched_records[--fv_patched_record_cnt];
+		int err = fv_arm64_branch_patch(r->callsite, (ptrdiff_t)r->size,
+						r->branch_target, r->orig_target,
+						FV_BRANCH_TYPE_B_OR_BL, NULL);
+		if (err)
+			pr_warn("rollback callsite 0x%lx failed: %d\n", r->callsite, err);
+	}
+	WRITE_ONCE(fv_active_hook_mask, 0);
+	WRITE_ONCE(fv_total_patched_callsites, 0);
+}
+
+static int fv_install_all_hooks(void)
+{
+	struct fv_hook_spec specs[FV_SLOT_COUNT] = {
+		[FV_SLOT_ITERATE_DIR] = {
+			.slot = FV_SLOT_ITERATE_DIR,
+			.hook_bit = FV_HOOK_ITERATE_DIR,
+			.required = true,
+			.check_putname = false,
+			.sym_names = { "iterate_dir", NULL },
+			.callers = {
+				"__arm64_sys_getdents64", "__do_sys_getdents64", "__se_sys_getdents64",
+				"__arm64_sys_getdents", "__do_sys_getdents", "__se_sys_getdents",
+				"__arm64_compat_sys_getdents64", "__arm64_compat_sys_getdents",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_iterate_dir,
+			.hook_fn_addr = (uintptr_t)&fv_hook_iterate_dir,
+		},
+		[FV_SLOT_FILENAME_LOOKUP] = {
+			.slot = FV_SLOT_FILENAME_LOOKUP,
+			.hook_bit = FV_HOOK_FILENAME_LOOKUP,
+			.required = true,
+			.check_putname = false,
+			.sym_names = { "filename_lookup", NULL },
+			.callers = {
+				"user_path_at_empty", "user_path_at",
+				"vfs_statx", "vfs_fstatat", "do_faccessat",
+				"do_readlinkat", "user_statfs", "do_linkat",
+				"vfs_statx_path", "filename_lookup_at",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_filename_lookup,
+			.hook_fn_addr = (uintptr_t)&fv_hook_filename_lookup,
+		},
+		[FV_SLOT_DO_FILP_OPEN] = {
+			.slot = FV_SLOT_DO_FILP_OPEN,
+			.hook_bit = FV_HOOK_DO_FILP_OPEN,
+			.required = true,
+			.check_putname = false,
+			.sym_names = { "do_filp_open", NULL },
+			.callers = {
+				"do_sys_openat2", "file_open_name", "do_open_execat",
+				"__arm64_sys_openat", "__arm64_sys_openat2",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_filp_open,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_filp_open,
+		},
+		[FV_SLOT_DO_MKDIRAT] = {
+			.slot = FV_SLOT_DO_MKDIRAT,
+			.hook_bit = FV_HOOK_DO_MKDIRAT,
+			.required = false,
+			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
+			.sym_names = { "do_mkdirat", NULL },
+			.callers = {
+				"__arm64_sys_mkdirat", "__do_sys_mkdirat", "__se_sys_mkdirat",
+				"__arm64_sys_mkdir", "__arm64_compat_sys_mkdirat",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_mkdirat,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_mkdirat,
+		},
+		[FV_SLOT_DO_MKNODAT] = {
+			.slot = FV_SLOT_DO_MKNODAT,
+			.hook_bit = FV_HOOK_DO_MKNODAT,
+			.required = false,
+			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
+			.sym_names = { "do_mknodat", NULL },
+			.callers = {
+				"__arm64_sys_mknodat", "__do_sys_mknodat", "__se_sys_mknodat",
+				"__arm64_sys_mknod", "__arm64_compat_sys_mknodat",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_mknodat,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_mknodat,
+		},
+		[FV_SLOT_DO_UNLINKAT] = {
+			.slot = FV_SLOT_DO_UNLINKAT,
+			.hook_bit = FV_HOOK_DO_UNLINKAT,
+			.required = false,
+			.check_putname = true,
+			.sym_names = { "do_unlinkat", NULL },
+			.callers = {
+				"__arm64_sys_unlinkat", "__do_sys_unlinkat", "__se_sys_unlinkat",
+				"__arm64_sys_unlink", "__arm64_compat_sys_unlinkat",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_unlinkat,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_unlinkat,
+		},
+		[FV_SLOT_DO_RMDIR] = {
+			.slot = FV_SLOT_DO_RMDIR,
+			.hook_bit = FV_HOOK_DO_RMDIR,
+			.required = false,
+			.check_putname = true,
+			.sym_names = { "do_rmdir", NULL },
+			.callers = {
+				"__arm64_sys_unlinkat", "__do_sys_unlinkat", "__se_sys_unlinkat",
+				"__arm64_sys_rmdir", "__arm64_compat_sys_unlinkat",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_rmdir,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_rmdir,
+		},
+		[FV_SLOT_DO_RENAMEAT2] = {
+			.slot = FV_SLOT_DO_RENAMEAT2,
+			.hook_bit = FV_HOOK_DO_RENAMEAT2,
+			.required = false,
+			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
+			.sym_names = { "do_renameat2", "filename_renameat2" },
+			.callers = {
+				"__arm64_sys_renameat2", "__do_sys_renameat2", "__se_sys_renameat2",
+				"__arm64_sys_renameat", "__do_sys_renameat",
+				"__arm64_compat_sys_renameat2", "__arm64_compat_sys_renameat",
+				NULL,
+			},
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_renameat2,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_renameat2,
+		},
+	};
+
+	uintptr_t resolved_syms[FV_SLOT_COUNT] = { 0 };
+	uintptr_t resolved_cfi[FV_SLOT_COUNT] = { 0 };
+	uintptr_t hook_bodies[FV_SLOT_COUNT] = { 0 };
+	uintptr_t branch_targets[FV_SLOT_COUNT] = { 0 };
+	uintptr_t putname_cfi = kallsyms_lookup_name("putname.cfi_jt");
+	bool need_veneer = force_veneer;
+	uintptr_t anchor = 0;
+	unsigned int s, c;
+	uint32_t mask = 0;
+	unsigned int total_sites = 0;
+	int ret;
+
+	/* Phase 1: resolve kernel targets, unwrap .cfi_jt, auto-detect putname ownership */
+	for (s = 0; s < FV_SLOT_COUNT; s++) {
+		char cfi_buf[64];
+		const char *chosen = NULL;
+		uintptr_t raw = 0;
+
+		for (c = 0; c < 2 && specs[s].sym_names[c]; c++) {
+			raw = kallsyms_lookup_name(specs[s].sym_names[c]);
+			if (raw) {
+				chosen = specs[s].sym_names[c];
+				break;
+			}
+		}
+
+		if (!raw) {
+			if (specs[s].required) {
+				pr_err("required kernel symbol %s not found\n",
+				       specs[s].sym_names[0]);
+				return -ENOENT;
+			}
+			continue;
+		}
+
+		resolved_syms[s] = fv_unwrap_cfi_jt(raw);
+		snprintf(cfi_buf, sizeof(cfi_buf), "%s.cfi_jt", chosen);
+		resolved_cfi[s] = kallsyms_lookup_name(cfi_buf);
+		hook_bodies[s] = fv_unwrap_cfi_jt(specs[s].hook_fn_addr);
+
+		if (!anchor)
+			anchor = resolved_syms[s];
+
+		if (specs[s].check_putname && fv_putname_fn) {
+			size_t fn_sz = fv_get_ksym_size(resolved_syms[s], FV_ESTIMATE_SYM_SZ);
+
+			fv_slot_consumes_filename[s] = fv_func_calls_symbol(
+				resolved_syms[s], fn_sz, fv_putname_fn, putname_cfi);
+			pr_info("slot %s consumes_filename=%d\n",
+				chosen, fv_slot_consumes_filename[s] ? 1 : 0);
+		}
+
+		ret = fv_patch_orig_stub(specs[s].slot, specs[s].orig_stub_addr,
+					 resolved_syms[s]);
+		if (ret) {
+			fv_unpatch_all_orig_stubs();
+			return ret;
+		}
+
+		if (__builtin_labs((ptrdiff_t)hook_bodies[s] - (ptrdiff_t)resolved_syms[s]) >=
+		    FV_BL_MAX_DELTA - (4L << 20))
+			need_veneer = true;
+	}
+
+	/* Phase 2: prepare Tier-1 direct or Tier-2 core .text veneer pool targets */
+	if (need_veneer) {
+		ret = fv_veneer_pool_install(anchor, hook_bodies, FV_SLOT_COUNT, branch_targets);
+		if (ret) {
+			fv_unpatch_all_orig_stubs();
+			return ret;
+		}
+		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
+	} else {
+		for (s = 0; s < FV_SLOT_COUNT; s++)
+			branch_targets[s] = hook_bodies[s];
+		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_DIRECT);
+	}
+
+	/* Phase 3: patch all VFS/syscall callsites */
+	for (s = 0; s < FV_SLOT_COUNT; s++) {
+		unsigned int slot_patched = 0;
+
+		if (!resolved_syms[s] || !branch_targets[s])
+			continue;
+
+		for (c = 0; c < FV_MAX_CALLSITES_PER_HOOK && specs[s].callers[c]; c++) {
+			uintptr_t caller = fv_unwrap_cfi_jt(
+				kallsyms_lookup_name(specs[s].callers[c]));
+			size_t sz;
+
+			if (!caller)
+				continue;
+
+			sz = fv_get_ksym_size(caller, FV_ESTIMATE_SYM_SZ);
+			ret = fv_patch_one_target(caller, sz, resolved_syms[s], resolved_cfi[s],
+						  branch_targets[s], &slot_patched);
+			if (ret == -ERANGE && !need_veneer) {
+				/* Late -ERANGE discovery: rollback and retry cleanly with veneers */
+				fv_rollback_all_callsites();
+				fv_synchronize_rcu_tasks();
+				ret = fv_veneer_pool_install(anchor, hook_bodies, FV_SLOT_COUNT,
+							     branch_targets);
+				if (ret) {
+					fv_unpatch_all_orig_stubs();
+					return ret;
+				}
+				WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
+				need_veneer = true;
+				mask = 0;
+				total_sites = 0;
+				s = (unsigned int)-1; /* restart outer loop from 0 */
+				break;
+			}
+			if (ret == 0)
+				continue;
+
+			/* Probe outlined ThinLTO helper targets inside thin syscall wrappers */
+			if (ret == -ENOENT && sz <= 256U) {
+				uintptr_t cands[8];
+				unsigned int n = fv_collect_ext_branches(
+					caller, (ptrdiff_t)sz, resolved_syms[s],
+					cands, ARRAY_SIZE(cands));
+				unsigned int j;
+
+				for (j = 0; j < n; j++) {
+					size_t osz = fv_get_ksym_size(cands[j], 0);
+
+					if (!osz)
+						continue;
+					if (fv_patch_one_target(cands[j], osz, resolved_syms[s],
+								resolved_cfi[s],
+								branch_targets[s],
+								&slot_patched) == 0)
+						break;
+				}
+			}
+		}
+
+		if (s == (unsigned int)-1)
+			continue;
+
+		if (slot_patched > 0) {
+			mask |= specs[s].hook_bit;
+			total_sites += slot_patched;
+			pr_info("hooked %s (%u sites)\n", specs[s].sym_names[0], slot_patched);
+		} else if (specs[s].required) {
+			pr_err("failed to patch required hook %s\n", specs[s].sym_names[0]);
+			fv_rollback_all_callsites();
+			fv_synchronize_rcu_tasks();
+			fv_veneer_pool_unpatch();
+			fv_unpatch_all_orig_stubs();
+			return -ENOENT;
+		}
+	}
+
+	WRITE_ONCE(fv_active_hook_mask, mask);
+	WRITE_ONCE(fv_total_patched_callsites, total_sites);
+	pr_info("active! backend=%s hook_mask=0x%x sites=%u veneers=%u\n",
+		(READ_ONCE(fv_backend_type) == FV_BACKEND_RAW_VENEER) ? "raw-veneer" : "raw-direct",
+		mask, total_sites, READ_ONCE(fv_installed_veneers));
+	return 0;
+}
+
+static int __init fuseveil_init(void)
+{
+	int ret;
+
+	ret = fv_bootstrap_symbols();
+	if (ret)
+		return ret;
+
+	ret = fv_policy_install_default();
+	if (ret)
+		return ret;
+
+	ret = fv_install_all_hooks();
+	if (ret) {
+		fv_policy_destroy_all();
+		return ret;
+	}
+
+	return 0;
+}
+
+static void __exit fuseveil_exit(void)
+{
+	fv_rollback_all_callsites();
+	fv_synchronize_rcu_tasks();
+	fv_veneer_pool_unpatch();
+	fv_unpatch_all_orig_stubs();
+	fv_policy_destroy_all();
+	WRITE_ONCE(fv_backend_type, FV_BACKEND_NONE);
+	pr_info("unloaded cleanly\n");
+}
+
+module_init(fuseveil_init);
+module_exit(fuseveil_exit);
+
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("FuseVeil Contributors");
+MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
+MODULE_VERSION("0.1.0");
