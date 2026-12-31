@@ -165,6 +165,14 @@ int main(void)
 {
 	test_unicode_exact();
 	test_policy_compile_and_match();
+
+	/* Guard against C hex-escape greediness on FV_CTL_MAGIC_PATH */
+	assert(sizeof(FV_CTL_MAGIC_PATH) - 1 == FV_CTL_MAGIC_PATH_LEN);
+	assert(FV_CTL_MAGIC_PATH_LEN == 7U);
+	assert(FV_CTL_MAGIC_PATH[0] == '/');
+	assert(FV_CTL_MAGIC_PATH[1] == '\x01');
+	assert(strcmp(FV_CTL_MAGIC_PATH + 2, "fvctl") == 0);
+
 	printf("[PASS] test_policy_and_unicode: all assertions passed!\n");
 	return 0;
 }

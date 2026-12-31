@@ -29,7 +29,8 @@
  *   through untouched and fail naturally with -ENOENT.
  */
 #define FV_CTL_DFD_MAGIC         (-0x39A9BCAC) /* 0xC6564354 as signed int */
-#define FV_CTL_MAGIC_PATH        "/\x01fvctl"
+#define FV_CTL_MAGIC_PATH        "/\x01" "fvctl"
+#define FV_CTL_MAGIC_PATH_LEN    7U
 #define FV_CTL_MSG_MAGIC         0x46564354U   /* 'FVCT' */
 #define FV_CTL_ACK_MAGIC         0xA55AF601U
 #define FV_CTL_NACK_MAGIC        0xDEAD0BADU
@@ -64,6 +65,7 @@
 #define FV_HOOK_DO_RMDIR         (1U << 6)
 #define FV_HOOK_DO_RENAMEAT2     (1U << 7)
 #define FV_HOOK_USER_PATH_AT     (1U << 8)
+#define FV_HOOK_DO_SYS_OPENAT2   (1U << 9)
 
 /* Global policy flags */
 #define FV_FLAG_ENABLED                (1U << 0)

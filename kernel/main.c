@@ -640,6 +640,9 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 			return false;
 		return true;
 
+	case FV_SLOT_DO_SYS_OPENAT2:
+		return !strstarts(sym, "do_sys_openat2");
+
 	case FV_SLOT_DO_FILP_OPEN:
 		if (strstarts(sym, "filp_open") ||
 		    strstarts(sym, "file_open_root") ||
@@ -786,10 +789,19 @@ static int fv_install_all_hooks(void)
 			.orig_stub_addr = (uintptr_t)&fv_orig_filename_lookup,
 			.hook_fn_addr = (uintptr_t)&fv_hook_filename_lookup,
 		},
+		[FV_SLOT_DO_SYS_OPENAT2] = {
+			.slot = FV_SLOT_DO_SYS_OPENAT2,
+			.hook_bit = FV_HOOK_DO_SYS_OPENAT2,
+			.required = false,
+			.check_putname = false,
+			.sym_names = { "do_sys_openat2", NULL },
+			.orig_stub_addr = (uintptr_t)&fv_orig_do_sys_openat2,
+			.hook_fn_addr = (uintptr_t)&fv_hook_do_sys_openat2,
+		},
 		[FV_SLOT_DO_FILP_OPEN] = {
 			.slot = FV_SLOT_DO_FILP_OPEN,
 			.hook_bit = FV_HOOK_DO_FILP_OPEN,
-			.required = true,
+			.required = false,
 			.check_putname = false,
 			.sym_names = { "do_filp_open", NULL },
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_filp_open,
@@ -1000,6 +1012,13 @@ static int fv_install_all_hooks(void)
 		return -ENOENT;
 	}
 
+	if (!(mask & (FV_HOOK_DO_SYS_OPENAT2 | FV_HOOK_DO_FILP_OPEN))) {
+		pr_err("neither do_sys_openat2 nor do_filp_open discovered any callsites\n");
+		fv_site_cnt = 0;
+		fv_unpatch_all_orig_stubs();
+		return -ENOENT;
+	}
+
 	/* Phase 3: prepare Tier-1 direct or Tier-2 scatter-allocated veneer targets */
 	if (need_veneer) {
 		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
@@ -1048,6 +1067,8 @@ static int fv_install_all_hooks(void)
 static int __init fuseveil_init(void)
 {
 	int ret;
+
+	BUILD_BUG_ON(sizeof(FV_CTL_MAGIC_PATH) - 1 != FV_CTL_MAGIC_PATH_LEN);
 
 	ret = fv_bootstrap_symbols();
 	if (ret)

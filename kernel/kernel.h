@@ -63,6 +63,7 @@
 #include <linux/uidgid.h>
 #include <linux/version.h>
 #include <linux/vmalloc.h>
+#include <uapi/linux/openat2.h>
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 #include <asm/text-patching.h>
