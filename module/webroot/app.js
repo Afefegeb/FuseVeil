@@ -17,6 +17,7 @@ const CFG_FILE = '/data/adb/fuseveil/config.ini';
 
 const HOOK_NAMES = [
   { bit: 1 << 0, name: 'iterate_dir' },
+  { bit: 1 << 8, name: 'user_path_at' },
   { bit: 1 << 1, name: 'filename_lookup' },
   { bit: 1 << 2, name: 'do_filp_open' },
   { bit: 1 << 3, name: 'do_mkdirat' },

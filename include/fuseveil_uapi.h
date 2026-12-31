@@ -63,6 +63,7 @@
 #define FV_HOOK_DO_UNLINKAT      (1U << 5)
 #define FV_HOOK_DO_RMDIR         (1U << 6)
 #define FV_HOOK_DO_RENAMEAT2     (1U << 7)
+#define FV_HOOK_USER_PATH_AT     (1U << 8)
 
 /* Global policy flags */
 #define FV_FLAG_ENABLED                (1U << 0)

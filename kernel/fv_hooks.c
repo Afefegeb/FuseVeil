@@ -33,6 +33,7 @@ static __nocfi inline void fv_call_putname(struct filename *name)
 
 enum fv_hook_slot_id {
 	FV_SLOT_ITERATE_DIR = 0,
+	FV_SLOT_USER_PATH_AT,
 	FV_SLOT_FILENAME_LOOKUP,
 	FV_SLOT_DO_FILP_OPEN,
 	FV_SLOT_DO_MKDIRAT,
@@ -63,6 +64,7 @@ static bool fv_slot_consumes_filename[FV_SLOT_COUNT];
 	)
 
 FV_DEFINE_ORIG_STUB(fv_orig_iterate_dir);
+FV_DEFINE_ORIG_STUB(fv_orig_user_path_at);
 FV_DEFINE_ORIG_STUB(fv_orig_filename_lookup);
 FV_DEFINE_ORIG_STUB(fv_orig_do_filp_open);
 FV_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
@@ -72,6 +74,13 @@ FV_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
 FV_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
 
 extern int fv_orig_iterate_dir(struct file *file, struct dir_context *ctx);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
+				struct path *path, int *empty);
+#else
+extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
+				struct path *path);
+#endif
 extern int fv_orig_filename_lookup(int dfd, struct filename *name, unsigned int flags,
 				   struct path *path, const struct path *root);
 extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
@@ -582,8 +591,173 @@ FV_HOOK_NO_TAIL int fv_hook_iterate_dir(struct file *file, struct dir_context *c
 	return ret;
 }
 
+static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size_t cap)
+{
+	long n;
+
+	if (!upath || cap < 2)
+		return -EINVAL;
+	n = strncpy_from_user(kbuf, upath, cap - 1);
+	if (n <= 0)
+		return -EFAULT;
+	kbuf[n] = '\0';
+	return 0;
+}
+
+static noinline bool fv_user_path_maybe_non_ascii(const char __user *upath)
+{
+	char tmp[128];
+	long n;
+
+	if (!upath)
+		return false;
+	n = strncpy_from_user(tmp, upath, sizeof(tmp) - 1);
+	if (n <= 0)
+		return false;
+	tmp[n] = '\0';
+	if (fv_str_has_non_ascii(tmp))
+		return true;
+	return n >= (long)(sizeof(tmp) - 1);
+}
+
 /* =========================================================================
- * Hook 2: filename_lookup() - stat/statx/access/readlink/xattr/chdir/inotify
+ * Hook 1b: user_path_at_empty() (<6.11) / user_path_at() (>=6.11)
+ *          Primary user-space path lookup entry (stat/fstatat/access/readlink/
+ *          xattr/chdir/chmod/utimensat/statfs/inotify + fvctl dispatch)
+ * ========================================================================= */
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
+				     unsigned int flags, struct path *path,
+				     int *empty)
+#else
+static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
+				     unsigned int flags, struct path *path)
+#endif
+{
+	uint32_t uid;
+	int interest;
+	char *kbuf = NULL;
+	int ret;
+
+	/* Stealth root-only control plane intercept */
+	if (unlikely(dfd == FV_CTL_DFD_MAGIC && upath &&
+		     uid_eq(current_euid(), GLOBAL_ROOT_UID))) {
+		char magic[12];
+		long n = strncpy_from_user(magic, upath, sizeof(magic) - 1);
+
+		if (n == 7 && memcmp(magic, FV_CTL_MAGIC_PATH, 7) == 0)
+			return fv_handle_ctl_from_regs();
+	}
+
+	uid = fv_current_uid_val();
+	interest = fv_check_uid_interest(uid, NULL);
+	if (likely(interest == 0))
+		goto call_orig;
+
+	if (interest == 1 && !fv_user_path_maybe_non_ascii(upath))
+		goto call_orig;
+
+	if (upath) {
+		kbuf = kmalloc(FV_MAX_PATH_LEN, GFP_KERNEL);
+		if (kbuf && fv_copy_user_path(upath, kbuf, FV_MAX_PATH_LEN) != 0) {
+			kfree(kbuf);
+			kbuf = NULL;
+		}
+	}
+
+	if (interest == 1 && (!kbuf || !fv_str_has_non_ascii(kbuf))) {
+		kfree(kbuf);
+		goto call_orig;
+	}
+
+	if (kbuf && fv_str_has_non_ascii(kbuf)) {
+		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, kbuf);
+
+		if (pre == FV_MATCH_UNICODE_GUARD) {
+			kfree(kbuf);
+			atomic64_inc(&fv_stat_unicode_guard);
+			return -ENOENT;
+		}
+		if (pre != FV_MATCH_NONE) {
+			kfree(kbuf);
+			atomic64_inc(&fv_stat_lookup);
+			return -ENOENT;
+		}
+	}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+	ret = fv_orig_user_path_at(dfd, upath, flags, path, empty);
+#else
+	ret = fv_orig_user_path_at(dfd, upath, flags, path);
+#endif
+
+	if (ret == 0 && path && path->dentry) {
+		enum fv_match_result res = fv_match_resolved_path(uid, path);
+
+		if (res != FV_MATCH_NONE) {
+			path_put(path);
+			memset(path, 0, sizeof(*path));
+			kfree(kbuf);
+			if (res == FV_MATCH_UNICODE_GUARD)
+				atomic64_inc(&fv_stat_unicode_guard);
+			else
+				atomic64_inc(&fv_stat_lookup);
+			return -ENOENT;
+		}
+		kfree(kbuf);
+		return 0;
+	}
+
+	if (interest == 2 && kbuf &&
+	    (ret == -ENOTDIR || ret == -EACCES || ret == -ELOOP || ret == -EPERM)) {
+		enum fv_match_result err_res = fv_classify_raw_at(uid, dfd, kbuf);
+
+		if (err_res != FV_MATCH_NONE) {
+			kfree(kbuf);
+			atomic64_inc(&fv_stat_lookup);
+			return -ENOENT;
+		}
+	}
+
+	kfree(kbuf);
+	return ret;
+
+call_orig:
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+	return fv_orig_user_path_at(dfd, upath, flags, path, empty);
+#else
+	return fv_orig_user_path_at(dfd, upath, flags, path);
+#endif
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
+					 unsigned int flags, struct path *path,
+					 int *empty)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path, empty);
+	fv_inflight_exit();
+	return ret;
+}
+#else
+FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
+					 unsigned int flags, struct path *path)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path);
+	fv_inflight_exit();
+	return ret;
+}
+#endif
+
+/* =========================================================================
+ * Hook 2: filename_lookup() - direct callers (vfs_statx 6.1+, do_linkat, etc.)
  *         + stealth root-only fvctl command dispatch
  * ========================================================================= */
 
@@ -755,19 +929,6 @@ FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *path
  * Hooks 4-8: Mutation guards (mkdirat, mknodat, unlinkat, rmdir, renameat2)
  * All include pure-ASCII fast path for interest == 1 to keep system overhead ~0.
  * ========================================================================= */
-
-static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size_t cap)
-{
-	long n;
-
-	if (!upath || cap < 2)
-		return -EINVAL;
-	n = strncpy_from_user(kbuf, upath, cap - 1);
-	if (n <= 0)
-		return -EFAULT;
-	kbuf[n] = '\0';
-	return 0;
-}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 static long fv_hook_do_mkdirat_impl(int dfd, const char __user *pathname, umode_t mode)

@@ -617,9 +617,20 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 	case FV_SLOT_ITERATE_DIR:
 		return strstr(sym, "getdents") != NULL;
 
+	case FV_SLOT_USER_PATH_AT:
+		if (strstarts(sym, "user_path_at") ||
+		    strstarts(sym, "path_mount") ||
+		    strstarts(sym, "do_mount") ||
+		    strstarts(sym, "do_move_mount") ||
+		    strstarts(sym, "do_umount") ||
+		    strstarts(sym, "init_"))
+			return false;
+		return true;
+
 	case FV_SLOT_FILENAME_LOOKUP:
 		if (strstr(sym, "kern_path") != NULL ||
 		    strstr(sym, "vfs_path_lookup") != NULL ||
+		    strstarts(sym, "user_path_at") ||
 		    strstarts(sym, "filename_lookup") ||
 		    strstarts(sym, "path_mount") ||
 		    strstarts(sym, "do_mount") ||
@@ -753,10 +764,23 @@ static int fv_install_all_hooks(void)
 			.orig_stub_addr = (uintptr_t)&fv_orig_iterate_dir,
 			.hook_fn_addr = (uintptr_t)&fv_hook_iterate_dir,
 		},
+		[FV_SLOT_USER_PATH_AT] = {
+			.slot = FV_SLOT_USER_PATH_AT,
+			.hook_bit = FV_HOOK_USER_PATH_AT,
+			.required = false,
+			.check_putname = false,
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+			.sym_names = { "user_path_at_empty", NULL },
+#else
+			.sym_names = { "user_path_at", NULL },
+#endif
+			.orig_stub_addr = (uintptr_t)&fv_orig_user_path_at,
+			.hook_fn_addr = (uintptr_t)&fv_hook_user_path_at,
+		},
 		[FV_SLOT_FILENAME_LOOKUP] = {
 			.slot = FV_SLOT_FILENAME_LOOKUP,
 			.hook_bit = FV_HOOK_FILENAME_LOOKUP,
-			.required = true,
+			.required = false,
 			.check_putname = false,
 			.sym_names = { "filename_lookup", NULL },
 			.orig_stub_addr = (uintptr_t)&fv_orig_filename_lookup,
@@ -969,6 +993,13 @@ static int fv_install_all_hooks(void)
 		}
 	}
 
+	if (!(mask & (FV_HOOK_USER_PATH_AT | FV_HOOK_FILENAME_LOOKUP))) {
+		pr_err("neither user_path_at nor filename_lookup discovered any callsites\n");
+		fv_site_cnt = 0;
+		fv_unpatch_all_orig_stubs();
+		return -ENOENT;
+	}
+
 	/* Phase 3: prepare Tier-1 direct or Tier-2 scatter-allocated veneer targets */
 	if (need_veneer) {
 		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
@@ -1083,4 +1114,4 @@ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("FuseVeil Contributors");
 MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
-MODULE_VERSION("0.1.2");
+MODULE_VERSION("0.1.3");

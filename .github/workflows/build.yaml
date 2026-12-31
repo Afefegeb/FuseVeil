@@ -27,7 +27,7 @@ jobs:
     if: ${{ !startsWith(github.event.head_commit.message, '[skip ci]') }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install cross-binutils
         run: |
@@ -58,7 +58,7 @@ jobs:
     if: ${{ !startsWith(github.event.head_commit.message, '[skip ci]') }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build fuseveil.ko for ${{ matrix.kmi }}
         run: |
@@ -69,8 +69,9 @@ jobs:
           mv fuseveil.ko ${{ matrix.kmi }}_arm64_fuseveil.ko
 
       - name: Upload ${{ matrix.kmi }}_arm64_fuseveil.ko
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
+          archive: false
           name: "${{ matrix.kmi }}_arm64_fuseveil.ko"
           path: kernel/${{ matrix.kmi }}_arm64_fuseveil.ko
           if-no-files-found: error
@@ -83,7 +84,7 @@ jobs:
     if: ${{ !startsWith(github.event.head_commit.message, '[skip ci]') }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build fvctl
         run: |
@@ -95,8 +96,9 @@ jobs:
           ls -lh fvctl
 
       - name: Upload fvctl
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
+          archive: false
           name: "fvctl"
           path: fvctl
           if-no-files-found: error
@@ -109,19 +111,19 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download kernel modules
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: "*_arm64_fuseveil.ko"
           path: module/ko
           merge-multiple: true
 
       - name: Download fvctl
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: "fvctl"
           path: module/bin
@@ -148,8 +150,9 @@ jobs:
           zip -r "fuseveil_${RELEASE_TAG}.zip" *
 
       - name: Upload module ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
+          archive: false
           name: "fuseveil_${{ steps.zip.outputs.RELEASE_TAG }}"
           path: module/fuseveil_${{ steps.zip.outputs.RELEASE_TAG }}.zip
           if-no-files-found: error
