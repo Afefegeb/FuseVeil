@@ -1,0 +1,183 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * KernelSU / WebUI-X Edge-to-Edge Insets & Monet Dynamic Color Tokens
+ *
+ * Adapted from KOWX712/ksu-webui-demo (https://github.com/KOWX712/ksu-webui-demo)
+ * with Miuix & Material 3 dual-style theme overrides for FuseVeil.
+ */
+
+@import url('https://mui.kernelsu.org/internal/insets.css');
+@import url('https://mui.kernelsu.org/internal/colors.css');
+
+:root {
+  /* Safe-area window insets provided by KernelSU WebUI / browser env fallback */
+  --inset-top: var(--window-inset-top, env(safe-area-inset-top, 0px));
+  --inset-bottom: var(--window-inset-bottom, env(safe-area-inset-bottom, 0px));
+
+  /* Material 3 Monet Tokens (Light) */
+  --color-primary: var(--primary, #0b57d0);
+  --color-on-primary: var(--onPrimary, #ffffff);
+  --color-primary-container: var(--primaryContainer, #d3e3fd);
+  --color-on-primary-container: var(--onPrimaryContainer, #041e49);
+  --color-secondary: var(--secondary, #4e5d78);
+  --color-on-secondary: var(--onSecondary, #ffffff);
+  --color-secondary-container: var(--secondaryContainer, #d7e3f7);
+  --color-on-secondary-container: var(--onSecondaryContainer, #101c2b);
+  --color-tertiary: var(--tertiary, #6b5778);
+  --color-on-tertiary: var(--onTertiary, #ffffff);
+  --color-tertiary-container: var(--tertiaryContainer, #f2daff);
+  --color-on-tertiary-container: var(--onTertiaryContainer, #251431);
+  --color-error: var(--error, #b3261e);
+  --color-on-error: var(--onError, #ffffff);
+  --color-error-container: var(--errorContainer, #f9dedc);
+  --color-on-error-container: var(--onErrorContainer, #410e0b);
+  --color-background: var(--background, #f8f9fc);
+  --color-on-background: var(--onBackground, #1a1c20);
+  --color-surface: var(--surface, #f8f9fc);
+  --color-on-surface: var(--onSurface, #1a1c20);
+  --color-on-surface-variant: var(--onSurfaceVariant, #525864);
+  --color-outline: var(--outline, #74777f);
+  --color-outline-variant: var(--outlineVariant, #dfe3eb);
+  --color-surface-bright: var(--surfaceBright, #ffffff);
+  --color-surface-dim: var(--surfaceDim, #e4e7ee);
+  --color-surface-container: var(--surfaceContainer, #eef1f7);
+  --color-surface-container-low: var(--surfaceContainerLow, #f3f5fa);
+  --color-surface-container-high: var(--surfaceContainerHigh, #e6eaf2);
+  --color-surface-container-highest: var(--surfaceContainerHighest, #dde2ec);
+
+  /* Semantic Status Tokens (Light) */
+  --color-ok-container: #d2f4dc;
+  --color-on-ok-container: #0b3b1e;
+  --color-warn-container: #fef0c7;
+  --color-on-warn-container: #633407;
+
+  /* Motion Curves */
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-emphasized-accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-spring: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Automatic Dark Mode */
+@media (prefers-color-scheme: dark) {
+  html[data-theme="system"] {
+    --color-primary: var(--primary, #a8c7fa);
+    --color-on-primary: var(--onPrimary, #062e6f);
+    --color-primary-container: var(--primaryContainer, #0842a0);
+    --color-on-primary-container: var(--onPrimaryContainer, #d3e3fd);
+    --color-secondary: var(--secondary, #bec6dc);
+    --color-on-secondary: var(--onSecondary, #283141);
+    --color-secondary-container: var(--secondaryContainer, #3e4759);
+    --color-on-secondary-container: var(--onSecondaryContainer, #dae2f9);
+    --color-tertiary: var(--tertiary, #d7bee4);
+    --color-on-tertiary: var(--onTertiary, #3b2948);
+    --color-tertiary-container: var(--tertiaryContainer, #523f5f);
+    --color-on-tertiary-container: var(--onTertiaryContainer, #f2daff);
+    --color-error: var(--error, #f2b8b5);
+    --color-on-error: var(--onError, #601410);
+    --color-error-container: var(--errorContainer, #8c1d18);
+    --color-on-error-container: var(--onErrorContainer, #f9dedc);
+    --color-background: var(--background, #111318);
+    --color-on-background: var(--onBackground, #e2e2e9);
+    --color-surface: var(--surface, #111318);
+    --color-on-surface: var(--onSurface, #e2e2e9);
+    --color-on-surface-variant: var(--onSurfaceVariant, #a5aab5);
+    --color-outline: var(--outline, #8e9099);
+    --color-outline-variant: var(--outlineVariant, #2b2f38);
+    --color-surface-bright: var(--surfaceBright, #1d2027);
+    --color-surface-dim: var(--surfaceDim, #111318);
+    --color-surface-container: var(--surfaceContainer, #191c22);
+    --color-surface-container-low: var(--surfaceContainerLow, #15181e);
+    --color-surface-container-high: var(--surfaceContainerHigh, #232730);
+    --color-surface-container-highest: var(--surfaceContainerHighest, #2c313c);
+
+    --color-ok-container: #143d25;
+    --color-on-ok-container: #a7f3c8;
+    --color-warn-container: #422c0c;
+    --color-on-warn-container: #fde49b;
+  }
+}
+
+/* Explicit Dark Mode */
+html[data-theme="dark"] {
+  --color-primary: var(--primary, #a8c7fa);
+  --color-on-primary: var(--onPrimary, #062e6f);
+  --color-primary-container: var(--primaryContainer, #0842a0);
+  --color-on-primary-container: var(--onPrimaryContainer, #d3e3fd);
+  --color-secondary: var(--secondary, #bec6dc);
+  --color-on-secondary: var(--onSecondary, #283141);
+  --color-secondary-container: var(--secondaryContainer, #3e4759);
+  --color-on-secondary-container: var(--onSecondaryContainer, #dae2f9);
+  --color-tertiary: var(--tertiary, #d7bee4);
+  --color-on-tertiary: var(--onTertiary, #3b2948);
+  --color-tertiary-container: var(--tertiaryContainer, #523f5f);
+  --color-on-tertiary-container: var(--onTertiaryContainer, #f2daff);
+  --color-error: var(--error, #f2b8b5);
+  --color-on-error: var(--onError, #601410);
+  --color-error-container: var(--errorContainer, #8c1d18);
+  --color-on-error-container: var(--onErrorContainer, #f9dedc);
+  --color-background: var(--background, #111318);
+  --color-on-background: var(--onBackground, #e2e2e9);
+  --color-surface: var(--surface, #111318);
+  --color-on-surface: var(--onSurface, #e2e2e9);
+  --color-on-surface-variant: var(--onSurfaceVariant, #a5aab5);
+  --color-outline: var(--outline, #8e9099);
+  --color-outline-variant: var(--outlineVariant, #2b2f38);
+  --color-surface-bright: var(--surfaceBright, #1d2027);
+  --color-surface-dim: var(--surfaceDim, #111318);
+  --color-surface-container: var(--surfaceContainer, #191c22);
+  --color-surface-container-low: var(--surfaceContainerLow, #15181e);
+  --color-surface-container-high: var(--surfaceContainerHigh, #232730);
+  --color-surface-container-highest: var(--surfaceContainerHighest, #2c313c);
+
+  --color-ok-container: #143d25;
+  --color-on-ok-container: #a7f3c8;
+  --color-warn-container: #422c0c;
+  --color-on-warn-container: #fde49b;
+}
+
+/* Explicit Light Mode Override (beats prefers-color-scheme: dark) */
+html[data-theme="light"] {
+  --color-primary: #0b57d0;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #d3e3fd;
+  --color-on-primary-container: #041e49;
+  --color-secondary-container: #d7e3f7;
+  --color-on-secondary-container: #101c2b;
+  --color-error: #b3261e;
+  --color-error-container: #f9dedc;
+  --color-on-error-container: #410e0b;
+  --color-background: #f8f9fc;
+  --color-on-background: #1a1c20;
+  --color-surface: #f8f9fc;
+  --color-on-surface: #1a1c20;
+  --color-on-surface-variant: #525864;
+  --color-outline-variant: #dfe3eb;
+  --color-surface-bright: #ffffff;
+  --color-surface-container: #eef1f7;
+  --color-surface-container-high: #e6eaf2;
+  --color-surface-container-highest: #dde2ec;
+  --color-ok-container: #d2f4dc;
+  --color-on-ok-container: #0b3b1e;
+  --color-warn-container: #fef0c7;
+  --color-on-warn-container: #633407;
+}
+
+/* Dual Visual Style Tokens: Miuix vs Material 3 */
+html[data-ui-style="miuix"] {
+  --radius-card: 18px;
+  --radius-btn: 14px;
+  --radius-tile-inner: 16px;
+  --list-gap: 0px;
+  --bg-page: var(--color-surface-container);
+  --bg-card: var(--color-surface-bright);
+}
+
+html[data-ui-style="material"] {
+  --radius-card: 24px;
+  --radius-btn: 999px;
+  --radius-tile-inner: 4px;
+  --list-gap: 2px;
+  --bg-page: var(--color-surface-container);
+  --bg-card: var(--color-surface-bright);
+}

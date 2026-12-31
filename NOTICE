@@ -38,3 +38,8 @@ fgetpriority (https://github.com/Afefegeb/fgetpriority)
   ARM64 single-instruction atomic BL branch patching and Tier-2 core
   .text linker alignment tail veneer (raw-veneer) design adapted from
   the sibling fgetpriority project (GPL-2.0-only).
+
+ksu-webui-demo (https://github.com/KOWX712/ksu-webui-demo)
+  KernelSU WebUI bridge (module/webroot/assets/kernelsu.js), Monet dynamic
+  color and window-inset CSS tokens, PackageManager/icon integration, and
+  MD3 ripple interaction adapted from KOWX712/ksu-webui-demo.
