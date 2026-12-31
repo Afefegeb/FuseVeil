@@ -240,11 +240,13 @@ static noinline size_t fv_collapse_dot_segments(const char *in, size_t in_len,
 {
 	size_t i = 0;
 	size_t out = 0;
+	bool is_abs;
 
 	if (!in || cap < 2)
 		return 0;
 
-	if (in_len > 0 && in[0] == '/') {
+	is_abs = (in_len > 0 && in[0] == '/');
+	if (is_abs) {
 		dst[out++] = '/';
 		i = 1;
 	}
@@ -265,12 +267,36 @@ static noinline size_t fv_collapse_dot_segments(const char *in, size_t in_len,
 			continue;
 
 		if (clen == 2 && in[start] == '.' && in[start + 1] == '.') {
-			if (out > 1) {
-				if (dst[out - 1] == '/')
-					out--;
-				while (out > 1 && dst[out - 1] != '/')
-					out--;
+			if (is_abs) {
+				if (out > 1) {
+					if (dst[out - 1] == '/')
+						out--;
+					while (out > 1 && dst[out - 1] != '/')
+						out--;
+				}
+				continue;
 			}
+			if (out > 0) {
+				size_t seg = out;
+
+				if (dst[seg - 1] == '/')
+					seg--;
+				while (seg > 0 && dst[seg - 1] != '/')
+					seg--;
+				if (!(out - seg == 2 && dst[seg] == '.' && dst[seg + 1] == '.')) {
+					out = (seg > 0) ? (seg - 1) : 0;
+					continue;
+				}
+			}
+			if (out > 0 && dst[out - 1] != '/') {
+				if (out + 1 >= cap)
+					return 0;
+				dst[out++] = '/';
+			}
+			if (out + 2 >= cap)
+				return 0;
+			dst[out++] = '.';
+			dst[out++] = '.';
 			continue;
 		}
 
@@ -456,19 +482,46 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 			}
 		}
 
-		if (!base_str || base_len == 0 || base_len + 1 + raw_len >= sizeof(sc->buf)) {
+		if (!base_str || base_len == 0 || base_len + 2 >= sizeof(sc->buf)) {
 			kfree(base_buf);
 			kfree(sc);
 			return FV_MATCH_NONE;
 		}
-		memcpy(sc->buf, base_str, base_len);
-		sc->buf[base_len] = '/';
-		memcpy(sc->buf + base_len + 1, raw_name, raw_len);
-		sc->buf[base_len + 1 + raw_len] = '\0';
-		kfree(base_buf);
 
-		norm_len = fv_collapse_dot_segments(sc->buf, base_len + 1 + raw_len,
-						    sc->norm, sizeof(sc->norm));
+		/*
+		 * Pre-collapse redundant /// and /./ segments in raw_name (preserving
+		 * leading "..") before joining with base_str, so near-PATH_MAX relative
+		 * paths like chdir("/sdcard") + "././...4080B.../MT2" never overflow.
+		 */
+		{
+			size_t rel_norm_len = fv_collapse_dot_segments(raw_name, raw_len,
+								       sc->norm, sizeof(sc->norm));
+
+			if (rel_norm_len == 0) {
+				norm_len = fv_collapse_dot_segments(base_str, base_len,
+								    sc->norm, sizeof(sc->norm));
+				kfree(base_buf);
+			} else {
+				if (base_len + 1 + rel_norm_len >= sizeof(sc->buf)) {
+					if (rel_norm_len >= 2 &&
+					    sc->norm[0] == '.' && sc->norm[1] == '.') {
+						kfree(base_buf);
+						kfree(sc);
+						return FV_MATCH_NONE;
+					}
+					rel_norm_len = sizeof(sc->buf) - base_len - 2;
+				}
+				memcpy(sc->buf, base_str, base_len);
+				sc->buf[base_len] = '/';
+				memcpy(sc->buf + base_len + 1, sc->norm, rel_norm_len);
+				sc->buf[base_len + 1 + rel_norm_len] = '\0';
+				kfree(base_buf);
+
+				norm_len = fv_collapse_dot_segments(sc->buf,
+								    base_len + 1 + rel_norm_len,
+								    sc->norm, sizeof(sc->norm));
+			}
+		}
 	}
 
 	if (norm_len == 0) {

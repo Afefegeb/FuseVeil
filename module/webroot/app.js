@@ -15,6 +15,15 @@ const SYNC_SH = `${MODDIR}/scripts/sync.sh`;
 const FVCTL = `${MODDIR}/bin/fvctl`;
 const CFG_FILE = '/data/adb/fuseveil/config.ini';
 
+/* Storage core packages excluded from rules to prevent FUSE self-deadlock */
+const PROTECTED_STORAGE_PKGS = new Set([
+  'com.android.providers.media.module',
+  'com.google.android.providers.media.module',
+  'com.android.providers.media',
+  'com.android.externalstorage',
+  'com.android.mtp',
+]);
+
 const HOOK_NAMES = [
   { bit: 1 << 0, name: 'iterate_dir' },
   { bit: 1 << 8, name: 'user_path_at' },
@@ -815,6 +824,7 @@ function renderConfigList() {
   const container = document.getElementById('appListContainer');
   const q = state.appQuery.toLowerCase();
   const list = state.apps.filter((app) => {
+    if (PROTECTED_STORAGE_PKGS.has(app.pkg)) return false;
     const hasGlobal = d.global_packages.includes(app.pkg);
     const spec = d.pkg_rules[app.pkg] || [];
     const isConfigured = hasGlobal || spec.length > 0;
@@ -905,7 +915,8 @@ function readGlobalFormIntoDraft() {
   d.strip_ignorables = document.getElementById('optStripIgn').checked;
   d.timing_mask = document.getElementById('optTimingMask').checked;
   d.global_targets = parseLines(document.getElementById('txtGlobalTargets').value);
-  d.global_packages = parseLines(document.getElementById('txtGlobalPackages').value);
+  d.global_packages = parseLines(document.getElementById('txtGlobalPackages').value)
+    .filter((pkg) => !PROTECTED_STORAGE_PKGS.has(pkg));
   d.exempt_root = parseLines(document.getElementById('txtExemptRoot').value);
   d.exempt_public = parseLines(document.getElementById('txtExemptPublic').value);
 }

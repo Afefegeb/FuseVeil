@@ -58,11 +58,20 @@ compile_config() {
   ensure_default_config
   awk -v pkgfile="$PKG_LIST" '
     BEGIN {
+      # Storage core packages must never enter hide rules (prevents FUSE self-deadlock)
+      blocked_pkg["com.android.providers.media.module"] = 1
+      blocked_pkg["com.google.android.providers.media.module"] = 1
+      blocked_pkg["com.android.providers.media"] = 1
+      blocked_pkg["com.android.externalstorage"] = 1
+      blocked_pkg["com.android.mtp"] = 1
       if (pkgfile != "") {
         while ((getline line < pkgfile) > 0) {
           n = split(line, f, /[ \t]+/)
           if (n >= 2 && f[2] ~ /^[0-9]+$/) {
             pkg_uid[f[1]] = f[2]
+            if (f[1] in blocked_pkg) {
+              blocked_uid[f[2]] = 1
+            }
           }
         }
         close(pkgfile)
@@ -82,11 +91,20 @@ compile_config() {
           print "[global_uids]"
         } else if (substr(name, 1, 4) == "pkg:") {
           pkg = substr(name, 5)
-          if (pkg in pkg_uid) {
+          if (!(pkg in blocked_pkg) && (pkg in pkg_uid) && !(pkg_uid[pkg] in blocked_uid)) {
             sec = "pkg_resolved"
             print "[uid:" pkg_uid[pkg] "]"
           } else {
             sec = "pkg_missing"
+          }
+        } else if (substr(name, 1, 4) == "uid:") {
+          u = substr(name, 5)
+          sub(/:.*$/, "", u)
+          if ((u in blocked_uid) || (u + 0) < 10000) {
+            sec = "pkg_missing"
+          } else {
+            sec = "passthrough"
+            print raw
           }
         } else {
           sec = "passthrough"
@@ -97,8 +115,12 @@ compile_config() {
 
       if (sec == "global_packages") {
         if (raw ~ /^[0-9]+(:exact)?$/) {
-          print raw
-        } else if (raw in pkg_uid) {
+          u = raw
+          sub(/:.*$/, "", u)
+          if (!(u in blocked_uid) && (u + 0) >= 10000) {
+            print raw
+          }
+        } else if (!(raw in blocked_pkg) && (raw in pkg_uid) && !(pkg_uid[raw] in blocked_uid)) {
           print pkg_uid[raw]
         }
       } else if (sec == "pkg_missing") {
