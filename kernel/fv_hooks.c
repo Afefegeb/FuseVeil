@@ -444,6 +444,37 @@ static noinline enum fv_match_result fv_classify_raw_at(uint32_t uid, int dfd,
 	return res;
 }
 
+/*
+ * Per-CPU in-flight hook counter (zero cache-line bouncing on hot VFS paths).
+ * Threads may enter on CPU A, sleep inside FUSE/MediaProvider, and exit on
+ * CPU B; summing across all possible CPUs is exact once callsites are unpatched
+ * and the first synchronize_rcu_tasks() completes.
+ */
+static DEFINE_PER_CPU(long, fv_inflight_cnt);
+
+static __always_inline void fv_inflight_enter(void)
+{
+	this_cpu_inc(fv_inflight_cnt);
+	barrier();
+}
+
+static __always_inline void fv_inflight_exit(void)
+{
+	barrier();
+	this_cpu_dec(fv_inflight_cnt);
+}
+
+static long fv_inflight_sum(void)
+{
+	long sum = 0;
+	int cpu;
+
+	smp_mb();
+	for_each_possible_cpu(cpu)
+		sum += READ_ONCE(*per_cpu_ptr(&fv_inflight_cnt, cpu));
+	return sum;
+}
+
 /* =========================================================================
  * Hook 1: iterate_dir() - directory enumeration filter
  * ========================================================================= */
@@ -491,7 +522,7 @@ static FV_FILLDIR_RET fv_filldir_actor(struct dir_context *ctx, const char *name
 	return fctx->orig->actor(fctx->orig, name, namlen, offset, ino, d_type);
 }
 
-FV_HOOK_NO_TAIL int fv_hook_iterate_dir(struct file *file, struct dir_context *ctx)
+static int fv_hook_iterate_dir_impl(struct file *file, struct dir_context *ctx)
 {
 	uint32_t uid = fv_current_uid_val();
 	int interest;
@@ -541,15 +572,25 @@ FV_HOOK_NO_TAIL int fv_hook_iterate_dir(struct file *file, struct dir_context *c
 	return ret;
 }
 
+FV_HOOK_NO_TAIL int fv_hook_iterate_dir(struct file *file, struct dir_context *ctx)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_iterate_dir_impl(file, ctx);
+	fv_inflight_exit();
+	return ret;
+}
+
 /* =========================================================================
  * Hook 2: filename_lookup() - stat/statx/access/readlink/xattr/chdir/inotify
  *         + stealth root-only fvctl command dispatch
  * ========================================================================= */
 
-FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
-					    unsigned int flags,
-					    struct path *path,
-					    const struct path *root)
+static int fv_hook_filename_lookup_impl(int dfd, struct filename *name,
+					unsigned int flags,
+					struct path *path,
+					const struct path *root)
 {
 	uint32_t uid;
 	int interest;
@@ -568,10 +609,6 @@ FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
 	if (interest == 1 && (!name || IS_ERR(name) || !fv_str_has_non_ascii(name->name)))
 		return fv_orig_filename_lookup(dfd, name, flags, path, root);
 
-	/*
-	 * Pre-check for Unicode spoofing (including via app-created parent symlinks!)
-	 * BEFORE lower casefold FS or MediaProvider strips zero-width characters.
-	 */
 	if (name && !IS_ERR(name) && name->name && fv_str_has_non_ascii(name->name)) {
 		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, name->name);
 
@@ -615,12 +652,25 @@ FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
 	return ret;
 }
 
+FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
+					    unsigned int flags,
+					    struct path *path,
+					    const struct path *root)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_filename_lookup_impl(dfd, name, flags, path, root);
+	fv_inflight_exit();
+	return ret;
+}
+
 /* =========================================================================
  * Hook 3: do_filp_open() - open/openat/openat2/execve
  * ========================================================================= */
 
-FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *pathname,
-						  const struct open_flags *op)
+static struct file *fv_hook_do_filp_open_impl(int dfd, struct filename *pathname,
+					      const struct open_flags *op)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -637,14 +687,6 @@ FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *path
 	if (op)
 		open_flag = *(const int *)op;
 
-	/*
-	 * Pre-check BEFORE touching lower FUSE / backing FS:
-	 *  - For ruled UIDs (interest == 2): blocks read-only open too (avoids
-	 *    FUSE_LOOKUP+FUSE_OPEN+FUSE_RELEASE round-trip, atime updates, and
-	 *    timing side-channels), plus blocks O_CREAT/O_TRUNC & symlink bypasses.
-	 *  - For unruled UIDs (interest == 1, non-ASCII): blocks Android/{data,obb}
-	 *    Unicode spoofing even through parent symlinks.
-	 */
 	if (pathname && !IS_ERR(pathname) && pathname->name) {
 		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, pathname->name);
 
@@ -698,6 +740,17 @@ FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *path
 	return f;
 }
 
+FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *pathname,
+						  const struct open_flags *op)
+{
+	struct file *f;
+
+	fv_inflight_enter();
+	f = fv_hook_do_filp_open_impl(dfd, pathname, op);
+	fv_inflight_exit();
+	return f;
+}
+
 /* =========================================================================
  * Hooks 4-8: Mutation guards (mkdirat, mknodat, unlinkat, rmdir, renameat2)
  * All include pure-ASCII fast path for interest == 1 to keep system overhead ~0.
@@ -717,7 +770,7 @@ static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size
 }
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
-FV_HOOK_NO_TAIL long fv_hook_do_mkdirat(int dfd, const char __user *pathname, umode_t mode)
+static long fv_hook_do_mkdirat_impl(int dfd, const char __user *pathname, umode_t mode)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -743,8 +796,18 @@ FV_HOOK_NO_TAIL long fv_hook_do_mkdirat(int dfd, const char __user *pathname, um
 	return fv_orig_do_mkdirat(dfd, pathname, mode);
 }
 
-FV_HOOK_NO_TAIL long fv_hook_do_mknodat(int dfd, const char __user *filename,
-					umode_t mode, unsigned int dev)
+FV_HOOK_NO_TAIL long fv_hook_do_mkdirat(int dfd, const char __user *pathname, umode_t mode)
+{
+	long ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_mkdirat_impl(dfd, pathname, mode);
+	fv_inflight_exit();
+	return ret;
+}
+
+static long fv_hook_do_mknodat_impl(int dfd, const char __user *filename,
+				    umode_t mode, unsigned int dev)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -770,9 +833,20 @@ FV_HOOK_NO_TAIL long fv_hook_do_mknodat(int dfd, const char __user *filename,
 	return fv_orig_do_mknodat(dfd, filename, mode, dev);
 }
 
-FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, const char __user *oldname,
-					 int newdfd, const char __user *newname,
-					 unsigned int flags)
+FV_HOOK_NO_TAIL long fv_hook_do_mknodat(int dfd, const char __user *filename,
+					umode_t mode, unsigned int dev)
+{
+	long ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_mknodat_impl(dfd, filename, mode, dev);
+	fv_inflight_exit();
+	return ret;
+}
+
+static int fv_hook_do_renameat2_impl(int olddfd, const char __user *oldname,
+				     int newdfd, const char __user *newname,
+				     unsigned int flags)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -801,8 +875,20 @@ FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, const char __user *oldname,
 	}
 	return fv_orig_do_renameat2(olddfd, oldname, newdfd, newname, flags);
 }
+
+FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, const char __user *oldname,
+					 int newdfd, const char __user *newname,
+					 unsigned int flags)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_renameat2_impl(olddfd, oldname, newdfd, newname, flags);
+	fv_inflight_exit();
+	return ret;
+}
 #else
-FV_HOOK_NO_TAIL int fv_hook_do_mkdirat(int dfd, struct filename *name, umode_t mode)
+static int fv_hook_do_mkdirat_impl(int dfd, struct filename *name, umode_t mode)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -823,8 +909,18 @@ FV_HOOK_NO_TAIL int fv_hook_do_mkdirat(int dfd, struct filename *name, umode_t m
 	return fv_orig_do_mkdirat(dfd, name, mode);
 }
 
-FV_HOOK_NO_TAIL int fv_hook_do_mknodat(int dfd, struct filename *name,
-				       umode_t mode, unsigned int dev)
+FV_HOOK_NO_TAIL int fv_hook_do_mkdirat(int dfd, struct filename *name, umode_t mode)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_mkdirat_impl(dfd, name, mode);
+	fv_inflight_exit();
+	return ret;
+}
+
+static int fv_hook_do_mknodat_impl(int dfd, struct filename *name,
+				   umode_t mode, unsigned int dev)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -845,9 +941,20 @@ FV_HOOK_NO_TAIL int fv_hook_do_mknodat(int dfd, struct filename *name,
 	return fv_orig_do_mknodat(dfd, name, mode, dev);
 }
 
-FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, struct filename *from,
-					 int newdfd, struct filename *to,
-					 unsigned int flags)
+FV_HOOK_NO_TAIL int fv_hook_do_mknodat(int dfd, struct filename *name,
+				       umode_t mode, unsigned int dev)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_mknodat_impl(dfd, name, mode, dev);
+	fv_inflight_exit();
+	return ret;
+}
+
+static int fv_hook_do_renameat2_impl(int olddfd, struct filename *from,
+				     int newdfd, struct filename *to,
+				     unsigned int flags)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -876,9 +983,21 @@ FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, struct filename *from,
 	}
 	return fv_orig_do_renameat2(olddfd, from, newdfd, to, flags);
 }
+
+FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, struct filename *from,
+					 int newdfd, struct filename *to,
+					 unsigned int flags)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_renameat2_impl(olddfd, from, newdfd, to, flags);
+	fv_inflight_exit();
+	return ret;
+}
 #endif
 
-FV_HOOK_NO_TAIL int fv_hook_do_unlinkat(int dfd, struct filename *name)
+static int fv_hook_do_unlinkat_impl(int dfd, struct filename *name)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -897,7 +1016,17 @@ FV_HOOK_NO_TAIL int fv_hook_do_unlinkat(int dfd, struct filename *name)
 	return fv_orig_do_unlinkat(dfd, name);
 }
 
-FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
+FV_HOOK_NO_TAIL int fv_hook_do_unlinkat(int dfd, struct filename *name)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_unlinkat_impl(dfd, name);
+	fv_inflight_exit();
+	return ret;
+}
+
+static int fv_hook_do_rmdir_impl(int dfd, struct filename *name)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -914,6 +1043,16 @@ FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
 		}
 	}
 	return fv_orig_do_rmdir(dfd, name);
+}
+
+FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_rmdir_impl(dfd, name);
+	fv_inflight_exit();
+	return ret;
 }
 
 #endif /* _FV_HOOKS_C */

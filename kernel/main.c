@@ -291,9 +291,13 @@ struct fv_text_ctx {
 	unsigned int excl_cnt;
 };
 
-static uintptr_t fv_veneer_pool_base = 0;
-static unsigned int fv_veneer_pool_slots = 0;
-static uint32_t fv_veneer_orig_fill = 0;
+struct fv_veneer_slot {
+	uintptr_t addr;
+	uint32_t orig_fill;
+};
+
+static struct fv_veneer_slot fv_veneer_slots_installed[FV_MAX_VENEER_SLOTS];
+static unsigned int fv_veneer_slot_cnt = 0;
 
 static void fv_text_add_excl(struct fv_text_ctx *ctx, uintptr_t start, uintptr_t end)
 {
@@ -360,50 +364,68 @@ static bool fv_is_empty_symbol_gap(uintptr_t gap_start, uintptr_t gap_end)
 	return off == 0 && gap_start + sz == gap_end;
 }
 
-static bool fv_veneer_scan_block_fill(const struct fv_text_ctx *ctx,
-				      uintptr_t gap_start, uintptr_t gap_end,
-				      size_t lead_guard, size_t block_bytes,
-				      bool require_sym_end_at_etext,
-				      uint32_t want_fill, uintptr_t *base_out)
+static bool fv_veneer_slot_already_used(uintptr_t start, uintptr_t end)
+{
+	unsigned int i;
+
+	for (i = 0; i < fv_veneer_slot_cnt; i++) {
+		uintptr_t s = fv_veneer_slots_installed[i].addr;
+		uintptr_t e = s + FV_VENEER_SLOT_STRIDE;
+
+		if (start < e && end > s)
+			return true;
+	}
+	return false;
+}
+
+static bool fv_veneer_scan_one_fill(const struct fv_text_ctx *ctx,
+				    uintptr_t gap_start, uintptr_t gap_end,
+				    size_t lead_guard,
+				    bool require_sym_end_at_etext,
+				    uint32_t want_fill, uintptr_t *slot_out)
 {
 	uintptr_t scan_floor = gap_start;
-	uintptr_t base;
+	uintptr_t slot;
 
 	if (!gap_start || !gap_end || gap_end <= gap_start)
 		return false;
 	if (gap_start < ctx->stext || gap_end > ctx->etext)
 		return false;
-	if ((gap_end - gap_start) < lead_guard + block_bytes)
+	if ((gap_end - gap_start) < lead_guard + FV_VENEER_SLOT_STRIDE)
 		return false;
 	if ((gap_end - gap_start) > FV_VENEER_MAX_SCAN_BYTES)
 		scan_floor = gap_end - FV_VENEER_MAX_SCAN_BYTES;
 
-	base = (gap_end - block_bytes) & ~(uintptr_t)(FV_VENEER_SLOT_STRIDE - 1U);
-	while (base >= scan_floor + lead_guard) {
-		uintptr_t win_start = base - lead_guard;
-		uintptr_t win_end = base + block_bytes;
+	slot = (gap_end - FV_VENEER_SLOT_STRIDE) & ~(uintptr_t)(FV_VENEER_SLOT_STRIDE - 1U);
+	while (slot >= scan_floor + lead_guard) {
+		uintptr_t win_start = slot - lead_guard;
+		uintptr_t win_end = slot + FV_VENEER_SLOT_STRIDE;
 		uintptr_t p;
 		bool ok = true;
 
-		if (fv_text_overlaps_excl(ctx, win_start, win_end))
+		if (fv_veneer_slot_already_used(slot, win_end) ||
+		    fv_text_overlaps_excl(ctx, win_start, win_end))
 			goto next_slot;
 
 		if (ctx->anchor &&
-		    (__builtin_labs((ptrdiff_t)base - (ptrdiff_t)ctx->anchor) >= FV_BL_MAX_DELTA ||
-		     __builtin_labs((ptrdiff_t)win_end - (ptrdiff_t)ctx->anchor) >= FV_BL_MAX_DELTA))
+		    __builtin_labs((ptrdiff_t)slot - (ptrdiff_t)ctx->anchor) >= FV_BL_MAX_DELTA)
 			goto next_slot;
 
 		if (require_sym_end_at_etext) {
 			unsigned long sym_sz = 0, sym_off = 0;
 
-			if (!fv_lookup_size_offset(base, &sym_sz, &sym_off) ||
+			if (!fv_lookup_size_offset(slot, &sym_sz, &sym_off) ||
 			    sym_off < lead_guard ||
-			    (base - sym_off) + sym_sz != ctx->etext)
+			    (slot - sym_off) + sym_sz != ctx->etext)
 				goto next_slot;
 		}
 
 		for (p = win_start; p < win_end; p += sizeof(uint32_t)) {
 			uint32_t w = 0;
+
+			/* Allow already-installed neighbor slots inside lead_guard */
+			if (p < slot && fv_veneer_slot_already_used(p, p + sizeof(uint32_t)))
+				continue;
 
 			if (copy_from_kernel_nofault(&w, (void *)p, sizeof(w)) || w != want_fill) {
 				ok = false;
@@ -412,40 +434,68 @@ static bool fv_veneer_scan_block_fill(const struct fv_text_ctx *ctx,
 		}
 
 		if (ok) {
-			*base_out = base;
+			*slot_out = slot;
 			return true;
 		}
 
 next_slot:
-		if (base < FV_VENEER_SLOT_STRIDE)
+		if (slot < FV_VENEER_SLOT_STRIDE)
 			break;
-		base -= FV_VENEER_SLOT_STRIDE;
+		slot -= FV_VENEER_SLOT_STRIDE;
 	}
 
 	return false;
 }
 
-static bool fv_veneer_scan_block(const struct fv_text_ctx *ctx,
-				 uintptr_t gap_start, uintptr_t gap_end,
-				 size_t lead_guard, size_t block_bytes,
-				 bool require_sym_end_at_etext,
-				 uintptr_t *base_out, uint32_t *fill_out)
+static bool fv_veneer_scan_one(const struct fv_text_ctx *ctx,
+			       uintptr_t gap_start, uintptr_t gap_end,
+			       size_t lead_guard,
+			       bool require_sym_end_at_etext,
+			       uintptr_t *slot_out, uint32_t *fill_out)
 {
-	if (fv_veneer_scan_block_fill(ctx, gap_start, gap_end, lead_guard, block_bytes,
-				      require_sym_end_at_etext, 0U, base_out)) {
+	if (fv_veneer_scan_one_fill(ctx, gap_start, gap_end, lead_guard,
+				    require_sym_end_at_etext, 0U, slot_out)) {
 		*fill_out = 0U;
 		return true;
 	}
-	if (fv_veneer_scan_block_fill(ctx, gap_start, gap_end, lead_guard, block_bytes,
-				      require_sym_end_at_etext, FV_AARCH64_NOP, base_out)) {
+	if (fv_veneer_scan_one_fill(ctx, gap_start, gap_end, lead_guard,
+				    require_sym_end_at_etext, FV_AARCH64_NOP, slot_out)) {
 		*fill_out = FV_AARCH64_NOP;
 		return true;
 	}
 	return false;
 }
 
+static void fv_veneer_pool_unpatch(void)
+{
+	unsigned int s, i;
+
+	for (s = 0; s < fv_veneer_slot_cnt; s++) {
+		uintptr_t slot_addr = fv_veneer_slots_installed[s].addr;
+		uint32_t orig_fill = fv_veneer_slots_installed[s].orig_fill;
+		void *addrs[FV_VENEER_INSNS];
+		uint32_t insns[FV_VENEER_INSNS];
+
+		if (!slot_addr)
+			continue;
+		for (i = 0; i < FV_VENEER_INSNS; i++) {
+			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
+			insns[i] = orig_fill;
+		}
+		aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+	}
+
+	fv_veneer_slot_cnt = 0;
+	WRITE_ONCE(fv_installed_veneers, 0);
+}
+
+/*
+ * Scatter-allocate 32B Tier-2 veneers ONLY for active hooks (slot_counts[s] > 0)
+ * across all verified linker alignment padding gaps in [_stext, _etext).
+ */
 static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 				  const uintptr_t *hook_targets,
+				  const unsigned int *slot_counts,
 				  unsigned int slot_cnt,
 				  uintptr_t *veneer_addrs_out)
 {
@@ -453,11 +503,8 @@ static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 	uintptr_t hyp_start = kallsyms_lookup_name("__hyp_text_start");
 	uintptr_t hyp_end = kallsyms_lookup_name("__hyp_text_end");
 	uintptr_t kprobes_end = kallsyms_lookup_name("__kprobes_text_end");
-	size_t block_bytes;
-	uintptr_t base = 0;
-	uint32_t orig_fill = 0;
-	bool found = false;
-	const char *region = NULL;
+	uintptr_t hyp_begin = hyp_idmap_start ? hyp_idmap_start : hyp_start;
+	uintptr_t etext_floor;
 	unsigned int s, i;
 
 	if (!slot_cnt || slot_cnt > FV_MAX_VENEER_SLOTS)
@@ -465,120 +512,66 @@ static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 	if ((ctx->etext & 0xfffU) != 0U)
 		return -ENOENT;
 
-	block_bytes = (size_t)slot_cnt * FV_VENEER_SLOT_STRIDE;
-
-	if (!found && fv_is_empty_symbol_gap(hyp_end, ctx->etext)) {
-		found = fv_veneer_scan_block(ctx, hyp_end, ctx->etext, 32U, block_bytes,
-					     false, &base, &orig_fill);
-		if (found)
-			region = "hyp_end.._etext";
+	etext_floor = (ctx->etext > FV_VENEER_MAX_SCAN_BYTES &&
+		       ctx->etext - FV_VENEER_MAX_SCAN_BYTES > ctx->stext)
+		? (ctx->etext - FV_VENEER_MAX_SCAN_BYTES) : ctx->stext;
+	for (i = 0; i < ctx->excl_cnt; i++) {
+		if (ctx->excl[i].end > etext_floor && ctx->excl[i].end < ctx->etext)
+			etext_floor = ctx->excl[i].end;
 	}
+	if (hyp_end && hyp_end < ctx->etext && hyp_end > etext_floor)
+		etext_floor = hyp_end;
 
-	if (!found) {
-		uintptr_t hyp_begin = hyp_idmap_start ? hyp_idmap_start : hyp_start;
-
-		if (fv_is_empty_symbol_gap(kprobes_end, hyp_begin)) {
-			found = fv_veneer_scan_block(ctx, kprobes_end, hyp_begin, 32U,
-						     block_bytes, false, &base, &orig_fill);
-			if (found)
-				region = "kprobes_end..hyp_start";
-		}
-	}
-
-	if (!found && !hyp_end && fv_is_empty_symbol_gap(kprobes_end, ctx->etext)) {
-		found = fv_veneer_scan_block(ctx, kprobes_end, ctx->etext, 32U,
-					     block_bytes, false, &base, &orig_fill);
-		if (found)
-			region = "kprobes_end.._etext";
-	}
-
-	if (!found) {
-		uintptr_t floor = (ctx->etext > FV_VENEER_MAX_SCAN_BYTES &&
-				   ctx->etext - FV_VENEER_MAX_SCAN_BYTES > ctx->stext)
-			? (ctx->etext - FV_VENEER_MAX_SCAN_BYTES) : ctx->stext;
-
-		for (i = 0; i < ctx->excl_cnt; i++) {
-			if (ctx->excl[i].end > floor && ctx->excl[i].end < ctx->etext)
-				floor = ctx->excl[i].end;
-		}
-		if (hyp_end && hyp_end < ctx->etext && hyp_end > floor)
-			floor = hyp_end;
-
-		found = fv_veneer_scan_block(ctx, floor, ctx->etext, 96U, block_bytes,
-					     true, &base, &orig_fill);
-		if (found)
-			region = "etext_tail";
-	}
-
-	if (!found) {
-		pr_err("no verified linker alignment padding for %u veneer slots\n", slot_cnt);
-		return -ENOSPC;
-	}
-
+	fv_veneer_slot_cnt = 0;
 	for (s = 0; s < slot_cnt; s++) {
-		uintptr_t slot_addr = base + (uintptr_t)s * FV_VENEER_SLOT_STRIDE;
+		uintptr_t slot_addr = 0;
+		uint32_t orig_fill = 0;
+		bool found = false;
 		void *addrs[FV_VENEER_INSNS];
 		uint32_t insns[FV_VENEER_INSNS];
 		int ret;
 
-		if (!hook_targets[s]) {
-			veneer_addrs_out[s] = 0;
+		veneer_addrs_out[s] = 0;
+		if (!hook_targets[s] || !slot_counts[s])
 			continue;
+
+		if (!found && fv_is_empty_symbol_gap(hyp_end, ctx->etext))
+			found = fv_veneer_scan_one(ctx, hyp_end, ctx->etext, 32U, false,
+						   &slot_addr, &orig_fill);
+		if (!found && fv_is_empty_symbol_gap(kprobes_end, hyp_begin))
+			found = fv_veneer_scan_one(ctx, kprobes_end, hyp_begin, 32U, false,
+						   &slot_addr, &orig_fill);
+		if (!found && !hyp_end && fv_is_empty_symbol_gap(kprobes_end, ctx->etext))
+			found = fv_veneer_scan_one(ctx, kprobes_end, ctx->etext, 32U, false,
+						   &slot_addr, &orig_fill);
+		if (!found)
+			found = fv_veneer_scan_one(ctx, etext_floor, ctx->etext, 96U, true,
+						   &slot_addr, &orig_fill);
+
+		if (!found) {
+			pr_err("no verified 32B linker alignment slot for hook %u\n", s);
+			fv_veneer_pool_unpatch();
+			return -ENOSPC;
 		}
+
 		fv_arm64_build_veneer(insns, (uint64_t)hook_targets[s]);
 		for (i = 0; i < FV_VENEER_INSNS; i++)
 			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
 		ret = aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
 		if (ret) {
-			while (s > 0) {
-				unsigned int k = --s;
-				uintptr_t prev = base + (uintptr_t)k * FV_VENEER_SLOT_STRIDE;
-
-				if (!hook_targets[k])
-					continue;
-				for (i = 0; i < FV_VENEER_INSNS; i++) {
-					addrs[i] = (void *)(prev + i * sizeof(uint32_t));
-					insns[i] = orig_fill;
-				}
-				aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
-			}
+			fv_veneer_pool_unpatch();
 			return ret;
 		}
+
+		fv_veneer_slots_installed[fv_veneer_slot_cnt].addr = slot_addr;
+		fv_veneer_slots_installed[fv_veneer_slot_cnt].orig_fill = orig_fill;
+		fv_veneer_slot_cnt++;
 		veneer_addrs_out[s] = slot_addr;
 	}
 
-	fv_veneer_pool_base = base;
-	fv_veneer_pool_slots = slot_cnt;
-	fv_veneer_orig_fill = orig_fill;
-	WRITE_ONCE(fv_installed_veneers, slot_cnt);
-	pr_info("installed %u Tier-2 veneers at 0x%lx (%s, fill=0x%08x)\n",
-		slot_cnt, base, region, orig_fill);
+	WRITE_ONCE(fv_installed_veneers, fv_veneer_slot_cnt);
+	pr_info("installed %u scatter-allocated Tier-2 veneers\n", fv_veneer_slot_cnt);
 	return 0;
-}
-
-static void fv_veneer_pool_unpatch(void)
-{
-	unsigned int s, i;
-
-	if (!fv_veneer_pool_base || !fv_veneer_pool_slots)
-		return;
-
-	for (s = 0; s < fv_veneer_pool_slots; s++) {
-		uintptr_t slot_addr = fv_veneer_pool_base + (uintptr_t)s * FV_VENEER_SLOT_STRIDE;
-		void *addrs[FV_VENEER_INSNS];
-		uint32_t insns[FV_VENEER_INSNS];
-
-		for (i = 0; i < FV_VENEER_INSNS; i++) {
-			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
-			insns[i] = fv_veneer_orig_fill;
-		}
-		aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
-	}
-
-	fv_veneer_pool_base = 0;
-	fv_veneer_pool_slots = 0;
-	fv_veneer_orig_fill = 0;
-	WRITE_ONCE(fv_installed_veneers, 0);
 }
 
 /* =========================================================================
@@ -625,8 +618,8 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 		return strstr(sym, "getdents") != NULL;
 
 	case FV_SLOT_FILENAME_LOOKUP:
-		if (strstarts(sym, "kern_path") ||
-		    strstarts(sym, "vfs_path_lookup") ||
+		if (strstr(sym, "kern_path") != NULL ||
+		    strstr(sym, "vfs_path_lookup") != NULL ||
 		    strstarts(sym, "filename_lookup") ||
 		    strstarts(sym, "path_mount") ||
 		    strstarts(sym, "do_mount") ||
@@ -910,6 +903,9 @@ static int fv_install_all_hooks(void)
 		uintptr_t dst;
 		bool is_bl;
 
+		if ((pc & 0xffffU) == 0)
+			cond_resched();
+
 		if (fv_text_overlaps_excl(&tctx, pc, pc + sizeof(uint32_t))) {
 			unsigned int e;
 
@@ -951,6 +947,9 @@ static int fv_install_all_hooks(void)
 						if (__builtin_labs((ptrdiff_t)hook_bodies[s] - (ptrdiff_t)pc) >=
 						    FV_BL_MAX_DELTA)
 							need_veneer = true;
+					} else {
+						pr_warn_once("reached FV_MAX_PATCHED_SITES (%u), skipping extra sites\n",
+							     FV_MAX_PATCHED_SITES);
 					}
 				}
 				break;
@@ -970,9 +969,10 @@ static int fv_install_all_hooks(void)
 		}
 	}
 
-	/* Phase 3: prepare Tier-1 direct or Tier-2 veneer pool targets */
+	/* Phase 3: prepare Tier-1 direct or Tier-2 scatter-allocated veneer targets */
 	if (need_veneer) {
-		ret = fv_veneer_pool_install(&tctx, hook_bodies, FV_SLOT_COUNT, branch_targets);
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
+					     FV_SLOT_COUNT, branch_targets);
 		if (ret) {
 			fv_site_cnt = 0;
 			fv_unpatch_all_orig_stubs();
@@ -988,7 +988,8 @@ static int fv_install_all_hooks(void)
 	/* Phase 4: atomically patch all discovered callsites in one batch */
 	ret = fv_apply_site_batch(branch_targets);
 	if (ret == -ERANGE && !need_veneer) {
-		ret = fv_veneer_pool_install(&tctx, hook_bodies, FV_SLOT_COUNT, branch_targets);
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
+					     FV_SLOT_COUNT, branch_targets);
 		if (ret) {
 			fv_site_cnt = 0;
 			fv_unpatch_all_orig_stubs();
@@ -1036,13 +1037,36 @@ static int __init fuseveil_init(void)
 
 static void __exit fuseveil_exit(void)
 {
+	unsigned int wait_ms = 0;
+	long inflight;
+
+	/*
+	 * Strict 4-phase safe unload for sleeping VFS/FUSE hooks:
+	 *  1. Restore all patched callsites so no new callers enter hooks/veneers.
+	 *  2. synchronize_rcu_tasks() drains any task in a veneer or hook prologue
+	 *     before fv_inflight_enter().
+	 *  3. Wait for per-CPU inflight sum == 0 so every thread sleeping inside
+	 *     fv_orig_* (e.g. waiting on /dev/fuse MediaProvider) has returned.
+	 *  4. Second synchronize_rcu_tasks() drains tasks between fv_inflight_exit()
+	 *     and their final RET instruction before unpatching stubs and freeing .text.
+	 */
 	fv_rollback_all_sites();
+	fv_synchronize_rcu_tasks();
+
+	while ((inflight = fv_inflight_sum()) != 0) {
+		if (wait_ms == 1000U)
+			pr_info("waiting for %ld in-flight VFS hook(s) to finish before unload\n",
+				inflight);
+		msleep(10);
+		wait_ms += 10U;
+	}
+
 	fv_synchronize_rcu_tasks();
 	fv_veneer_pool_unpatch();
 	fv_unpatch_all_orig_stubs();
 	fv_policy_destroy_all();
 	WRITE_ONCE(fv_backend_type, FV_BACKEND_NONE);
-	pr_info("unloaded cleanly\n");
+	pr_info("unloaded cleanly (drained in %u ms)\n", wait_ms);
 }
 
 module_init(fuseveil_init);
@@ -1059,4 +1083,4 @@ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("FuseVeil Contributors");
 MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
-MODULE_VERSION("0.1.1");
+MODULE_VERSION("0.1.2");
