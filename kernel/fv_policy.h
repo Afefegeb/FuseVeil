@@ -13,8 +13,10 @@
 #ifdef __KERNEL__
 #include "kernel.h"
 #include "../include/fuseveil_uapi.h"
+#define FV_POLICY_FN static noinline
 #elif defined(FV_FREESTANDING)
 #include "../include/fuseveil_uapi.h"
+#define FV_POLICY_FN static inline
 #else
 #include <stdbool.h>
 #include <stddef.h>
@@ -22,6 +24,7 @@
 #include <string.h>
 #include <errno.h>
 #include "../include/fuseveil_uapi.h"
+#define FV_POLICY_FN static inline
 #endif
 
 #include "fv_unicode.h"
@@ -74,7 +77,6 @@ static inline int fv_policy_init_view(struct fv_policy_view *view,
 	view->strtab = (const char *)((const uint8_t *)blob + off_strtab);
 	view->blob_size = size;
 
-	/* Validate global ranges */
 	if ((uint64_t)hdr->global_targets_off + hdr->global_targets_cnt > hdr->entry_count)
 		return -EINVAL;
 	if ((uint64_t)hdr->root_exempt_off + hdr->root_exempt_cnt > hdr->entry_count)
@@ -82,7 +84,6 @@ static inline int fv_policy_init_view(struct fv_policy_view *view,
 	if ((uint64_t)hdr->public_exempt_off + hdr->public_exempt_cnt > hdr->entry_count)
 		return -EINVAL;
 
-	/* Validate rules are strictly sorted ascending by uid (enables O(log N) lookup) */
 	for (i = 0; i < hdr->rule_count; i++) {
 		const struct fv_uid_rule_desc *r = &view->rules[i];
 
@@ -92,7 +93,6 @@ static inline int fv_policy_init_view(struct fv_policy_view *view,
 			return -EINVAL;
 	}
 
-	/* Validate all path entries and string table bounds */
 	for (i = 0; i < hdr->entry_count; i++) {
 		const struct fv_path_entry *e = &view->entries[i];
 		const char *s;
@@ -140,12 +140,10 @@ fv_policy_find_rule(const struct fv_policy_view *pol, uint32_t uid)
 	if (!pol || !pol->hdr || pol->hdr->rule_count == 0)
 		return NULL;
 
-	/* Exact UID match first (covers user 0 and explicit multi-user UIDs) */
 	r = fv_bsearch_uid(pol, uid);
 	if (r)
 		return r;
 
-	/* Cross-user appId match (work profile / dual-app clone: uid % 100000) */
 	appid = uid % FV_AID_USER_OFFSET;
 	if (appid != uid) {
 		r = fv_bsearch_uid(pol, appid);
@@ -212,17 +210,94 @@ static inline bool fv_is_android_data_or_obb(const char *canon, size_t len)
 }
 
 /*
- * Evaluate whether `rel_path` (relative to primary or public storage root)
- * should be hidden for `uid`.
+ * Independent check for Android/data & Android/obb Default_Ignorable spoofing.
+ * Works regardless of user strip_ignorables / casefold_match settings.
  */
-static inline enum fv_match_result
+static inline bool fv_check_android_unicode_guard(const char *rel_path, size_t rel_len)
+{
+	char probe[32];
+	const uint8_t *in = (const uint8_t *)rel_path;
+	size_t i = 0;
+	size_t out_len = 0;
+	bool prev_slash = false;
+	bool had_ign = false;
+
+	/* Fast ASCII scan: skip if no non-ASCII byte exists at all */
+	for (i = 0; i < rel_len; i++) {
+		if (in[i] >= 0x80U)
+			break;
+	}
+	if (i >= rel_len)
+		return false;
+
+	/* Canonicalize prefix (stripping ignorables + ASCII lowercasing) into 32B stack buffer */
+	i = 0;
+	while (i < rel_len) {
+		uint8_t b0 = in[i];
+
+		if (b0 < 0x80U) {
+			uint8_t ch = fv_ascii_tolower(b0);
+
+			if (ch == '/') {
+				if (out_len == 0 || prev_slash) {
+					i++;
+					continue;
+				}
+				prev_slash = true;
+			} else {
+				prev_slash = false;
+			}
+			if (out_len < sizeof(probe) - 1)
+				probe[out_len++] = (char)ch;
+			i++;
+			continue;
+		}
+
+		{
+			uint32_t cp = 0;
+			size_t w = 0;
+
+			if (fv_decode_utf8_cp(in, rel_len, i, &cp, &w)) {
+				if (fv_is_default_ignorable_cp(cp)) {
+					had_ign = true;
+					i += w;
+					continue;
+				}
+				if (out_len + w < sizeof(probe) - 1) {
+					memcpy(probe + out_len, in + i, w);
+					out_len += w;
+				}
+				prev_slash = false;
+				i += w;
+				continue;
+			}
+		}
+
+		if (out_len < sizeof(probe) - 1)
+			probe[out_len++] = (char)b0;
+		prev_slash = false;
+		i++;
+	}
+
+	while (out_len > 0 && probe[out_len - 1] == '/')
+		out_len--;
+	probe[out_len] = '\0';
+
+	return had_ign && fv_is_android_data_or_obb(probe, out_len);
+}
+
+/*
+ * Evaluate whether `rel_path` (relative to primary or public storage root)
+ * should be hidden for `uid`. Marked noinline in kernel builds to keep
+ * caller stack frames lean.
+ */
+FV_POLICY_FN enum fv_match_result
 fv_policy_match_relpath(const struct fv_policy_view *pol,
 			uint32_t uid, bool is_public,
 			const char *rel_path, size_t rel_len)
 {
 	char canon[FV_MAX_PATH_LEN];
 	size_t canon_len;
-	bool had_ignorable = false;
 	bool strip_ign, casefold;
 	const struct fv_uid_rule_desc *rule;
 	const char *slash;
@@ -239,26 +314,17 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 	if (!(flags & FV_FLAG_ENABLED))
 		return FV_MATCH_NONE;
 
-	/* Never hide the storage root directory itself */
 	if (!rel_path || rel_len == 0)
 		return FV_MATCH_NONE;
 
-	strip_ign = (flags & FV_FLAG_STRIP_IGNORABLES) != 0;
-	casefold = (flags & FV_FLAG_CASEFOLD_MATCH) != 0;
-
-	canon_len = fv_canonicalize_str(rel_path, rel_len, canon, sizeof(canon),
-					strip_ign, casefold, true, &had_ignorable);
-	if (canon_len == (size_t)-1 || canon_len == 0)
-		return FV_MATCH_NONE;
-
 	/*
-	 * Built-in Android/data & Android/obb Unicode Default_Ignorable guard:
-	 * blocks MediaProvider/casefold spoofing (e.g. And\u200droid/data/...)
-	 * for all unprivileged app UIDs >= 10000 when enabled.
+	 * Independent Android/data & Android/obb Unicode Default_Ignorable guard:
+	 * always runs with strip+casefold semantics even if user disables
+	 * strip_ignorables or casefold_match for ordinary path rules.
 	 */
 	if ((flags & FV_FLAG_UNICODE_ANDROID_GUARD) &&
-	    !is_public && had_ignorable && uid >= FV_AID_APP_START) {
-		if (fv_is_android_data_or_obb(canon, canon_len))
+	    !is_public && uid >= FV_AID_APP_START) {
+		if (fv_check_android_unicode_guard(rel_path, rel_len))
 			return FV_MATCH_UNICODE_GUARD;
 	}
 
@@ -266,12 +332,19 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 	if (!rule)
 		return FV_MATCH_NONE;
 
+	strip_ign = (flags & FV_FLAG_STRIP_IGNORABLES) != 0;
+	casefold = (flags & FV_FLAG_CASEFOLD_MATCH) != 0;
+
+	canon_len = fv_canonicalize_str(rel_path, rel_len, canon, sizeof(canon),
+					strip_ign, casefold, true, NULL);
+	if (canon_len == (size_t)-1 || canon_len == 0)
+		return FV_MATCH_NONE;
+
 	slash = (const char *)memchr(canon, '/', canon_len);
 	has_slash = (slash != NULL);
 	first_len = has_slash ? (uint32_t)(slash - canon) : (uint32_t)canon_len;
 	first_hash = fv_fnv1a_32(canon, first_len);
 
-	/* 1. Hide-all first-level entries mode (with exemptions) */
 	if (!is_public) {
 		hide_all = ((rule->flags & FV_UID_FLAG_HIDE_ALL_ROOT) != 0) ||
 			   (((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) != 0) &&
@@ -291,7 +364,6 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 			return has_slash ? FV_MATCH_DESCENDANT : FV_MATCH_EXACT;
 	}
 
-	/* 2. Per-app specific targets */
 	if (rule->targets_cnt > 0) {
 		res = fv_match_entry_range(pol, rule->targets_off, rule->targets_cnt,
 					   canon, (uint32_t)canon_len,
@@ -300,7 +372,6 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 			return res;
 	}
 
-	/* 3. Inherited global targets */
 	if ((rule->flags & FV_UID_FLAG_INHERIT_GLOBAL) && pol->hdr->global_targets_cnt > 0) {
 		res = fv_match_entry_range(pol, pol->hdr->global_targets_off,
 					   pol->hdr->global_targets_cnt,
@@ -313,9 +384,6 @@ fv_policy_match_relpath(const struct fv_policy_view *pol,
 	return FV_MATCH_NONE;
 }
 
-/*
- * Evaluate an absolute path (e.g. from d_path()).
- */
 static inline enum fv_match_result
 fv_policy_match_abspath(const struct fv_policy_view *pol, uint32_t uid,
 			const char *abs_path, size_t abs_len)
@@ -329,11 +397,7 @@ fv_policy_match_abspath(const struct fv_policy_view *pol, uint32_t uid,
 	return fv_policy_match_relpath(pol, uid, is_public, rel, rel_len);
 }
 
-/*
- * Fast dirent matcher for iterate_dir(): given parent's relative path inside
- * the storage root and a raw dirent `name`, returns true if entry must be hidden.
- */
-static inline bool
+FV_POLICY_FN bool
 fv_policy_should_hide_dirent(const struct fv_policy_view *pol,
 			     uint32_t uid, bool is_public,
 			     const char *parent_rel, size_t parent_len,

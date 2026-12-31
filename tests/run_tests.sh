@@ -47,8 +47,9 @@ done
 bash -n "${ROOT_DIR}/kernel/build_ddk.sh"
 echo "[PASS] bash -n build_ddk.sh"
 if command -v node >/dev/null 2>&1; then
-  node --check "${ROOT_DIR}/module/webroot/app.js"
-  echo "[PASS] node --check app.js"
+  node --input-type=module --check < "${ROOT_DIR}/module/webroot/app.js"
+  node --input-type=module --check < "${ROOT_DIR}/module/webroot/assets/kernelsu.js"
+  echo "[PASS] node --input-type=module --check (app.js & kernelsu.js)"
 fi
 
 rm -rf "${OUT_DIR}"

@@ -131,12 +131,30 @@ cmd_reset_default() {
 
 cmd_list_apps() {
   # Emit lines: package|uid|is_system
+  # Prefer authoritative `pm list packages -s` for system classification; fall back
+  # to exact SELinux seinfo token matching in /data/system/packages.list.
   if [ -r "$PKG_LIST" ]; then
-    awk '
+    _sys_list=""
+    if command -v pm >/dev/null 2>&1; then
+      _sys_list="$(pm list packages -s 2>/dev/null | sed 's/^package://')"
+    fi
+    awk -v syslist="$_sys_list" '
+      BEGIN {
+        n = split(syslist, arr, /\r?\n/)
+        for (i = 1; i <= n; i++) {
+          if (arr[i] != "") sys_pkg[arr[i]] = 1
+        }
+        has_pm = (length(syslist) > 0)
+      }
       NF >= 4 && $2 ~ /^[0-9]+$/ {
         uid = $2 + 0
         if (uid >= 10000 && uid < 90000) {
-          is_sys = (index($4, "/data/user") == 1 && index($0, "system") > 0) ? 1 : 0
+          if (has_pm) {
+            is_sys = ($1 in sys_pkg) ? 1 : 0
+          } else {
+            se = (NF >= 5) ? $5 : ""
+            is_sys = (se ~ /^(platform|system_app|privapp|release)(:|$)/) ? 1 : 0
+          }
           print $1 "|" uid "|" is_sys
         }
       }

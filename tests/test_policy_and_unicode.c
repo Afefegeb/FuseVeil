@@ -137,6 +137,28 @@ static void test_policy_compile_and_match(void)
 	/* Malformed blob rejection */
 	blob[0] ^= 0xff;
 	assert(fv_policy_init_view(&view, blob, blob_sz) != 0);
+
+	/* UNICODE_ANDROID_GUARD must stay effective even when strip_ignorables=0 & casefold_match=0 */
+	{
+		static const char ini_decoupled[] =
+			"enabled=1\n"
+			"unicode_android_guard=1\n"
+			"casefold_match=0\n"
+			"strip_ignorables=0\n";
+		uint8_t blob2[4096];
+		uint32_t blob2_sz = 0;
+		struct fv_policy_view view2;
+
+		assert(fv_compile_ini_to_blob(ini_decoupled, strlen(ini_decoupled),
+					      blob2, sizeof(blob2), &blob2_sz) == 0);
+		assert(fv_policy_init_view(&view2, blob2, blob2_sz) == 0);
+		assert(fv_policy_match_abspath(&view2, 10999,
+			"/storage/emulated/0/And\xE2\x80\x8D" "roid/data/com.other", 45) == FV_MATCH_UNICODE_GUARD);
+		assert(fv_policy_match_abspath(&view2, 10999,
+			"/storage/emulated/0/ANDROID/o\xE2\x80\x8B" "bb/com.other", 44) == FV_MATCH_UNICODE_GUARD);
+		assert(fv_policy_match_abspath(&view2, 10999,
+			"/storage/emulated/0/Android/data/com.self", 41) == FV_MATCH_NONE);
+	}
 }
 
 int main(void)

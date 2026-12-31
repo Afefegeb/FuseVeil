@@ -837,11 +837,20 @@ static int fv_install_all_hooks(void)
 
 		if (specs[s].check_putname && fv_putname_fn) {
 			size_t fn_sz = fv_get_ksym_size(resolved_syms[s], FV_ESTIMATE_SYM_SZ);
-
-			fv_slot_consumes_filename[s] = fv_func_calls_symbol(
-				resolved_syms[s], fn_sz, fv_putname_fn, putname_cfi);
-			pr_info("slot %s consumes_filename=%d\n",
-				chosen, fv_slot_consumes_filename[s] ? 1 : 0);
+			bool scanned = fv_func_calls_symbol(
+				resolved_syms[s], fn_sz, fv_putname_fn, putname_cfi, "putname.");
+			/*
+			 * On Linux 5.10-6.14, consuming VFS workers always own `struct filename *`,
+			 * even if ThinLTO inlines putname() into the function body. On >= 6.15
+			 * (CLASS(filename) transition), rely strictly on the runtime branch scan.
+			 */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
+			fv_slot_consumes_filename[s] = true;
+#else
+			fv_slot_consumes_filename[s] = scanned;
+#endif
+			pr_info("slot %s consumes_filename=%d (scanned=%d)\n",
+				chosen, fv_slot_consumes_filename[s] ? 1 : 0, scanned ? 1 : 0);
 		}
 
 		ret = fv_patch_orig_stub(specs[s].slot, specs[s].orig_stub_addr,
@@ -915,18 +924,41 @@ static int fv_install_all_hooks(void)
 					caller, (ptrdiff_t)sz, resolved_syms[s],
 					cands, ARRAY_SIZE(cands));
 				unsigned int j;
+				bool retry_veneer = false;
 
 				for (j = 0; j < n; j++) {
 					size_t osz = fv_get_ksym_size(cands[j], 0);
+					int oret;
 
 					if (!osz)
 						continue;
-					if (fv_patch_one_target(cands[j], osz, resolved_syms[s],
-								resolved_cfi[s],
-								branch_targets[s],
-								&slot_patched) == 0)
+					oret = fv_patch_one_target(cands[j], osz, resolved_syms[s],
+								   resolved_cfi[s],
+								   branch_targets[s],
+								   &slot_patched);
+					if (oret == 0)
 						break;
+					if (oret == -ERANGE && !need_veneer) {
+						fv_rollback_all_callsites();
+						fv_synchronize_rcu_tasks();
+						ret = fv_veneer_pool_install(anchor, hook_bodies,
+									     FV_SLOT_COUNT,
+									     branch_targets);
+						if (ret) {
+							fv_unpatch_all_orig_stubs();
+							return ret;
+						}
+						WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
+						need_veneer = true;
+						mask = 0;
+						total_sites = 0;
+						s = (unsigned int)-1;
+						retry_veneer = true;
+						break;
+					}
 				}
+				if (retry_veneer)
+					break;
 			}
 		}
 

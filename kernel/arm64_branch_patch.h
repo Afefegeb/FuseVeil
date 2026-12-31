@@ -123,11 +123,12 @@ static noinline uintptr_t fv_unwrap_cfi_jt(uintptr_t addr)
 
 /*
  * Check if a kernel function body [fn_addr, fn_addr + fn_sz) contains a direct
- * B or BL instruction targeting target_addr (or target_alt, e.g. .cfi_jt).
- * Used at init time to auto-detect whether a VFS worker calls putname().
+ * B or BL instruction targeting target_addr, target_alt (.cfi_jt), or an LTO
+ * clone whose symbol name starts with `sym_prefix` (e.g. "putname.").
  */
 static noinline bool fv_func_calls_symbol(uintptr_t fn_addr, size_t fn_sz,
-					  uintptr_t target_addr, uintptr_t target_alt)
+					  uintptr_t target_addr, uintptr_t target_alt,
+					  const char *sym_prefix)
 {
 	uintptr_t curr = fn_addr;
 	uintptr_t end = fn_addr + fn_sz;
@@ -146,6 +147,14 @@ static noinline bool fv_func_calls_symbol(uintptr_t fn_addr, size_t fn_sz,
 			if (dst == target_addr || unwrapped == target_addr ||
 			    (target_alt && (dst == target_alt || unwrapped == target_alt)))
 				return true;
+
+			if (sym_prefix) {
+				char sbuf[KSYM_SYMBOL_LEN];
+
+				if (sprint_symbol(sbuf, unwrapped) > 0 &&
+				    strstarts(sbuf, sym_prefix))
+					return true;
+			}
 		}
 		curr += sizeof(uint32_t);
 	}
