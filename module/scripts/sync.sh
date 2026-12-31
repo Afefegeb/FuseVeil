@@ -23,6 +23,7 @@ unicode_android_guard=1
 casefold_match=1
 strip_ignorables=1
 mutation_guard=1
+timing_mask=1
 
 [exempt_root]
 Android

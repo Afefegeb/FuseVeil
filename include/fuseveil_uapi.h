@@ -77,12 +77,14 @@
 #define FV_FLAG_CASEFOLD_MATCH         (1U << 4) /* ASCII case-insensitive match */
 #define FV_FLAG_STRIP_IGNORABLES       (1U << 5) /* strip Unicode 12.1 Default_Ignorable code points */
 #define FV_FLAG_MUTATION_GUARD         (1U << 6) /* guard mkdir/mknod/open(O_CREAT)/unlink/rmdir/rename */
+#define FV_FLAG_TIMING_MASK            (1U << 7) /* shadow-lookup nonexistent sibling to mask FUSE timing */
 
 #define FV_DEFAULT_FLAGS (FV_FLAG_ENABLED | \
 			  FV_FLAG_UNICODE_ANDROID_GUARD | \
 			  FV_FLAG_CASEFOLD_MATCH | \
 			  FV_FLAG_STRIP_IGNORABLES | \
-			  FV_FLAG_MUTATION_GUARD)
+			  FV_FLAG_MUTATION_GUARD | \
+			  FV_FLAG_TIMING_MASK)
 
 /* Per-UID rule flags */
 #define FV_UID_FLAG_INHERIT_GLOBAL     (1U << 0) /* apply global targets + global hide-all flags */

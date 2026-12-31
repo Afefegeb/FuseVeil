@@ -1097,6 +1097,10 @@ static int __init fuseveil_init(void)
 	BUILD_BUG_ON(sizeof(FV_CTL_MAGIC_PATH) - 1 != FV_CTL_MAGIC_PATH_LEN);
 	BUILD_BUG_ON(FV_SLOT_COUNT > FV_MAX_VENEER_SLOTS);
 
+	fv_boot_salt = get_random_u64();
+	if (!fv_boot_salt)
+		fv_boot_salt = (u64)ktime_get_ns() ^ 0x9e3779b97f4a7c15ULL;
+
 	ret = fv_bootstrap_symbols();
 	if (ret)
 		return ret;

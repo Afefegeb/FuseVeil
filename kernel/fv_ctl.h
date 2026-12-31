@@ -32,6 +32,7 @@ static uint32_t fv_backend_type = FV_BACKEND_NONE;
 static uint32_t fv_active_hook_mask = 0;
 static uint32_t fv_total_patched_callsites = 0;
 static uint32_t fv_installed_veneers = 0;
+static u64 fv_boot_salt = 0;
 
 static void fv_policy_free_rcu(struct rcu_head *head)
 {

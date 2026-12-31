@@ -658,6 +658,9 @@ static int fv_compile_ini_to_blob(const char *text, size_t text_len,
 			} else if (str_eq_lit(k, klen, "mutation_guard")) {
 				if (truthy) g_comp.flags |= FV_FLAG_MUTATION_GUARD;
 				else g_comp.flags &= ~FV_FLAG_MUTATION_GUARD;
+			} else if (str_eq_lit(k, klen, "timing_mask")) {
+				if (truthy) g_comp.flags |= FV_FLAG_TIMING_MASK;
+				else g_comp.flags &= ~FV_FLAG_TIMING_MASK;
 			}
 			continue;
 		}
@@ -930,6 +933,8 @@ static int cmd_dump(void)
 	out_str((v.hdr->flags & FV_FLAG_UNICODE_ANDROID_GUARD) ? "true" : "false");
 	out_str(",\"mutation_guard\":");
 	out_str((v.hdr->flags & FV_FLAG_MUTATION_GUARD) ? "true" : "false");
+	out_str(",\"timing_mask\":");
+	out_str((v.hdr->flags & FV_FLAG_TIMING_MASK) ? "true" : "false");
 	out_str(",\"global_targets\":");
 	dump_entry_array(&v, v.hdr->global_targets_off, v.hdr->global_targets_cnt);
 	out_str(",\"root_exemptions\":");

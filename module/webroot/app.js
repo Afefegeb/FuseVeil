@@ -77,6 +77,8 @@ const I18N = {
     field_casefold_desc: '对齐 Android FUSE/ext4/f2fs 大小写折叠行为（推荐开启）',
     field_strip_ign: '匹配前剥离 Unicode 可忽略字符',
     field_strip_ign_desc: '对齐内核 Unicode 12.1 Default_Ignorable_Code_Point 规范化规则',
+    field_timing_mask: 'FUSE 耗时对齐（防反向耗时侧信道）',
+    field_timing_mask_desc: '拦截隐藏路径返回 ENOENT 前，对同卷确定性随机假名发起一次只读查询以对齐真实 FUSE 延迟',
     field_global_targets: '全局隐藏目标（每行一项）',
     field_global_targets_help: '支持一级名称（如 su、MT2）及嵌套相对路径（如 Download/private），父目录保持可见。',
     field_global_packages: '继承全局规则的应用包名（每行一项）',
@@ -167,6 +169,8 @@ const I18N = {
     field_casefold_desc: 'Match Android FUSE/ext4/f2fs casefold behavior (recommended)',
     field_strip_ign: 'Strip Unicode Ignorables Before Match',
     field_strip_ign_desc: 'Canonicalize paths using Unicode 12.1 Default_Ignorable_Code_Point rules',
+    field_timing_mask: 'FUSE Timing Mask (Shadow Lookup)',
+    field_timing_mask_desc: 'Perform a read-only shadow lookup on a per-boot deterministic nonexistent sibling before returning ENOENT',
     field_global_targets: 'Global Hidden Targets (one per line)',
     field_global_targets_help: 'First-level names (su, MT2) or nested relative paths (Download/private).',
     field_global_packages: 'Packages Inheriting Global Rules (one per line)',
@@ -244,6 +248,7 @@ function defaultConfig() {
     casefold_match: true,
     strip_ignorables: true,
     mutation_guard: true,
+    timing_mask: true,
     exempt_root: ['Android', 'DCIM', 'Document', 'Download', 'Movies', 'Pictures'],
     exempt_public: ['Android', 'DCIM', 'Document', 'Download', 'Movies', 'Pictures'],
     global_targets: ['su', 'daemonsu'],
@@ -373,6 +378,7 @@ function demoExec(cmd) {
         hide_all_public: state.draft.hide_all_public,
         unicode_android_guard: state.draft.unicode_android_guard,
         mutation_guard: state.draft.mutation_guard,
+        timing_mask: state.draft.timing_mask,
         global_targets: state.draft.global_targets.map((s) => s.toLowerCase()),
         root_exemptions: state.draft.exempt_root.map((s) => s.toLowerCase()),
         public_exemptions: state.draft.exempt_public.map((s) => s.toLowerCase()),
@@ -496,6 +502,7 @@ function parseConfigIni(iniText) {
     casefold_match: true,
     strip_ignorables: true,
     mutation_guard: true,
+    timing_mask: true,
     exempt_root: [],
     exempt_public: [],
     global_targets: [],
@@ -552,6 +559,7 @@ function serializeConfigIni(cfg) {
     `casefold_match=${cfg.casefold_match ? 1 : 0}`,
     `strip_ignorables=${cfg.strip_ignorables ? 1 : 0}`,
     `mutation_guard=${cfg.mutation_guard ? 1 : 0}`,
+    `timing_mask=${cfg.timing_mask ? 1 : 0}`,
     '',
     '[exempt_root]',
     ...cfg.exempt_root,
@@ -750,6 +758,7 @@ function computeDraftVsAppliedDiff() {
   if (Boolean(a.hide_all_public) !== Boolean(d.hide_all_public)) diffs.push('hide_all_public');
   if (Boolean(a.unicode_android_guard) !== Boolean(d.unicode_android_guard)) diffs.push('unicode_guard');
   if (Boolean(a.mutation_guard) !== Boolean(d.mutation_guard)) diffs.push('mutation_guard');
+  if (a.timing_mask !== undefined && Boolean(a.timing_mask) !== Boolean(d.timing_mask)) diffs.push('timing_mask');
 
   const normSet = (arr) => [...new Set(arr.map((s) => s.trim().toLowerCase()).filter(Boolean))].sort().join('|');
   if (normSet(a.global_targets || []) !== normSet(d.global_targets || [])) diffs.push('global_targets');
@@ -879,6 +888,7 @@ function populateGlobalForm() {
   document.getElementById('optMutationGuard').checked = d.mutation_guard;
   document.getElementById('optCasefold').checked = d.casefold_match;
   document.getElementById('optStripIgn').checked = d.strip_ignorables;
+  document.getElementById('optTimingMask').checked = d.timing_mask;
   document.getElementById('txtGlobalTargets').value = d.global_targets.join('\n');
   document.getElementById('txtGlobalPackages').value = d.global_packages.join('\n');
   document.getElementById('txtExemptRoot').value = d.exempt_root.join('\n');
@@ -893,6 +903,7 @@ function readGlobalFormIntoDraft() {
   d.mutation_guard = document.getElementById('optMutationGuard').checked;
   d.casefold_match = document.getElementById('optCasefold').checked;
   d.strip_ignorables = document.getElementById('optStripIgn').checked;
+  d.timing_mask = document.getElementById('optTimingMask').checked;
   d.global_targets = parseLines(document.getElementById('txtGlobalTargets').value);
   d.global_packages = parseLines(document.getElementById('txtGlobalPackages').value);
   d.exempt_root = parseLines(document.getElementById('txtExemptRoot').value);

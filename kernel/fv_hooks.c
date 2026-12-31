@@ -316,9 +316,105 @@ struct fv_classify_scratch {
  *     - Otherwise walk up up to 6 parent levels until an existing ancestor
  *       resolves, then join real_prefix + raw_tail and classify!
  */
+static u64 fv_shadow_hash64(u64 salt, uint32_t uid, const char *s, size_t len)
+{
+	u64 h = 14695981039346656037ULL ^ salt ^ ((u64)uid * 0x9e3779b97f4a7c15ULL);
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= (uint8_t)s[i];
+		h *= 1099511628211ULL;
+	}
+	h ^= h >> 30;
+	h *= 0xbf58476d1ce4e5b9ULL;
+	h ^= h >> 27;
+	h *= 0x94d049bb133111ebULL;
+	h ^= h >> 31;
+	return h;
+}
+
+/*
+ * Perform one read-only FUSE lookup for a per-boot deterministic nonexistent
+ * sibling name on the same storage volume before returning -ENOENT.
+ *
+ * Aligns both cold FUSE_LOOKUP latency distributions and optional negative
+ * dentry cache behavior with genuinely nonexistent paths, without touching
+ * or opening the real hidden target (zero atime / inotify / FUSE_OPEN side
+ * effects, and kern_path is excluded from hook recursion).
+ */
+static noinline void fv_maybe_shadow_lookup(uint32_t uid, const char *abs_path,
+					    size_t abs_len,
+					    enum fv_match_result res)
+{
+	static const char hex[] = "0123456789abcdef";
+	struct fv_policy_rcu *pol;
+	bool enabled = false;
+	bool is_pub = false;
+	const char *rel = NULL;
+	size_t rel_len = 0;
+	size_t prefix_len;
+	u64 h;
+	char *fake;
+	struct path dummy;
+	int k;
+
+	if (!abs_path || abs_len == 0)
+		return;
+
+	rcu_read_lock();
+	pol = rcu_dereference(fv_active_policy);
+	if (pol && pol->view.hdr &&
+	    (pol->view.hdr->flags & FV_FLAG_TIMING_MASK))
+		enabled = true;
+	rcu_read_unlock();
+
+	if (!enabled)
+		return;
+
+	if (!fv_extract_storage_root(abs_path, abs_len, &is_pub, &rel, &rel_len))
+		return;
+
+	prefix_len = (size_t)(rel - abs_path);
+	while (prefix_len > 1 && abs_path[prefix_len - 1] == '/')
+		prefix_len--;
+
+	/* For exact nested hidden targets (e.g. Download/private), place the
+	 * nonexistent sibling under the visible parent (Download/<hex>). */
+	if (res == FV_MATCH_EXACT && rel_len > 0) {
+		const char *last_slash = NULL;
+		size_t i;
+
+		for (i = 0; i < rel_len; i++) {
+			if (rel[i] == '/')
+				last_slash = rel + i;
+		}
+		if (last_slash && last_slash > rel)
+			prefix_len = (size_t)(last_slash - abs_path);
+	}
+
+	if (prefix_len == 0 || prefix_len + 20 >= PATH_MAX)
+		return;
+
+	fake = kmalloc(prefix_len + 20, GFP_KERNEL);
+	if (!fake)
+		return;
+
+	h = fv_shadow_hash64(READ_ONCE(fv_boot_salt), uid, abs_path, abs_len);
+	memcpy(fake, abs_path, prefix_len);
+	fake[prefix_len] = '/';
+	for (k = 0; k < 16; k++)
+		fake[prefix_len + 1 + k] = hex[(h >> ((15 - k) * 4)) & 0xfU];
+	fake[prefix_len + 17] = '\0';
+
+	if (kern_path(fake, 0, &dummy) == 0)
+		path_put(&dummy);
+	kfree(fake);
+}
+
 static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int dfd,
 							     const char *raw_name,
-							     bool follow_final)
+							     bool follow_final,
+							     bool shadow_on_enoent)
 {
 	struct fv_classify_scratch *sc;
 	size_t raw_len, norm_len;
@@ -383,6 +479,8 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 	/* Fast path: path already directly targets a storage root */
 	if (fv_extract_storage_root(sc->norm, norm_len, &is_pub, &rel, &rel_len)) {
 		res = fv_match_abspath_rcu(uid, sc->norm, norm_len);
+		if (res != FV_MATCH_NONE && shadow_on_enoent)
+			fv_maybe_shadow_lookup(uid, sc->norm, norm_len, res);
 		kfree(sc);
 		return res;
 	}
@@ -451,6 +549,10 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 						sc->buf[real_len + tail_len] = '\0';
 						res = fv_match_abspath_rcu(uid, sc->buf,
 									   real_len + tail_len);
+						if (res != FV_MATCH_NONE && shadow_on_enoent)
+							fv_maybe_shadow_lookup(uid, sc->buf,
+									       real_len + tail_len,
+									       res);
 					}
 					kfree(real_buf);
 				}
@@ -469,8 +571,18 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 		struct path p;
 
 		if (kern_path(sc->norm, LOOKUP_FOLLOW, &p) == 0) {
-			res = fv_match_resolved_path(uid, &p);
+			char *real_buf = NULL;
+			const char *real_p;
+			size_t real_len = 0;
+
+			real_p = fv_path_to_str_alloc(&p, &real_buf, &real_len);
 			path_put(&p);
+			if (real_p && real_len > 0) {
+				res = fv_match_abspath_rcu(uid, real_p, real_len);
+				if (res != FV_MATCH_NONE && shadow_on_enoent)
+					fv_maybe_shadow_lookup(uid, real_p, real_len, res);
+			}
+			kfree(real_buf);
 		}
 	}
 
@@ -481,7 +593,13 @@ static noinline enum fv_match_result fv_classify_raw_at_opts(uint32_t uid, int d
 static inline enum fv_match_result fv_classify_raw_at(uint32_t uid, int dfd,
 						      const char *raw_name)
 {
-	return fv_classify_raw_at_opts(uid, dfd, raw_name, false);
+	return fv_classify_raw_at_opts(uid, dfd, raw_name, false, false);
+}
+
+static inline enum fv_match_result fv_classify_raw_at_masked(uint32_t uid, int dfd,
+							     const char *raw_name)
+{
+	return fv_classify_raw_at_opts(uid, dfd, raw_name, false, true);
 }
 
 /*
@@ -706,7 +824,7 @@ static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
 	}
 
 	if (kbuf && (interest == 2 || fv_str_has_non_ascii(kbuf))) {
-		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, kbuf);
+		enum fv_match_result pre = fv_classify_raw_at_masked(uid, dfd, kbuf);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			kfree(kbuf);
@@ -818,7 +936,7 @@ static int fv_hook_filename_lookup_impl(int dfd, struct filename *name,
 
 	if (name && !IS_ERR(name) && name->name &&
 	    (interest == 2 || fv_str_has_non_ascii(name->name))) {
-		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, name->name);
+		enum fv_match_result pre = fv_classify_raw_at_masked(uid, dfd, name->name);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			atomic64_inc(&fv_stat_unicode_guard);
@@ -904,7 +1022,9 @@ static noinline long fv_open_user_precheck(uint32_t uid, int interest, bool mut_
 
 	{
 		bool follow_leaf = (interest == 2) && !(open_flag & O_NOFOLLOW);
-		enum fv_match_result pre = fv_classify_raw_at_opts(uid, dfd, kbuf, follow_leaf);
+		bool shadow = !(open_flag & O_CREAT);
+		enum fv_match_result pre = fv_classify_raw_at_opts(uid, dfd, kbuf,
+								   follow_leaf, shadow);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			kfree(kbuf);
@@ -1044,7 +1164,8 @@ static struct file *fv_hook_do_filp_open_impl(int dfd, struct filename *pathname
 		open_flag = *(const int *)op;
 
 	if (pathname && !IS_ERR(pathname) && pathname->name) {
-		enum fv_match_result pre = fv_classify_raw_at(uid, dfd, pathname->name);
+		enum fv_match_result pre = fv_classify_raw_at_opts(uid, dfd, pathname->name,
+								   false, !(open_flag & O_CREAT));
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			atomic64_inc(&fv_stat_unicode_guard);
@@ -1370,7 +1491,7 @@ static int fv_hook_do_unlinkat_impl(int dfd, struct filename *name)
 
 	if (unlikely(interest >= 1 && mut_guard && name && !IS_ERR(name) && name->name)) {
 		if (interest == 2 || fv_str_has_non_ascii(name->name)) {
-			if (fv_classify_raw_at(uid, dfd, name->name) != FV_MATCH_NONE) {
+			if (fv_classify_raw_at_masked(uid, dfd, name->name) != FV_MATCH_NONE) {
 				if (fv_slot_consumes_filename[FV_SLOT_DO_UNLINKAT])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
@@ -1399,7 +1520,7 @@ static int fv_hook_do_rmdir_impl(int dfd, struct filename *name)
 
 	if (unlikely(interest >= 1 && mut_guard && name && !IS_ERR(name) && name->name)) {
 		if (interest == 2 || fv_str_has_non_ascii(name->name)) {
-			if (fv_classify_raw_at(uid, dfd, name->name) != FV_MATCH_NONE) {
+			if (fv_classify_raw_at_masked(uid, dfd, name->name) != FV_MATCH_NONE) {
 				if (fv_slot_consumes_filename[FV_SLOT_DO_RMDIR])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
