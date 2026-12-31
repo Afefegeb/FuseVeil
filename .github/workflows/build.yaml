@@ -32,7 +32,7 @@ jobs:
       - name: Install cross-binutils
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+          sudo apt-get install -y -qq gcc binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu file
 
       - name: Run test suite
         run: bash tests/run_tests.sh
