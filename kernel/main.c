@@ -1268,4 +1268,4 @@ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("FuseVeil Contributors");
 MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
-MODULE_VERSION("0.1.8");
+MODULE_VERSION("0.1.9");

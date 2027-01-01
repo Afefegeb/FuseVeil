@@ -35,6 +35,11 @@ bash tests/run_tests.sh
 bash kernel/build_ddk.sh android13-5.15
 ```
 
+## 姊妹项目
+
+- **[fgetpriority](https://github.com/Afefegeb/fgetpriority)** — 同架构的内核级 UID 优先级可见性模块（支持 GKI `5.10 – 6.18` 与实验性非 GKI `.kpm`），覆盖 `getpriority` / `setpriority` / `ioprio_get` / `ioprio_set`，内置 `isolatedProcess`（`90000..99999`）与 `SDK Sandbox`（`20000..29999`）宿主归属以及原生零轮询 **HMA-OSS** 自动同步。
+  - `FuseVeil` 专注 **共享存储 VFS/FUSE 可见性**，`fgetpriority` 专注 **UID 优先级系统调用**，二者控制通道、Hook 点与 Tier-2 `raw-veneer` 跳板槽位完全正交，可与 **HMA-OSS** 无冲突共存组合使用。
+
 ## 开源许可与致谢
 
 - **内核模块（`kernel/`）**：采用 **GPL-2.0-only** 许可协议（详见 [LICENSE](LICENSE)）。

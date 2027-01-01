@@ -40,6 +40,11 @@ bash tests/run_tests.sh
 bash kernel/build_ddk.sh android13-5.15
 ```
 
+## Companion Project
+
+- **[fgetpriority](https://github.com/Afefegeb/fgetpriority)** — A companion ARM64 kernel module (GKI `5.10 – 6.18` + experimental non-GKI `.kpm`) for per-caller UID visibility filtering on `getpriority`, `setpriority`, `ioprio_get`, and `ioprio_set`, featuring `isolatedProcess` (`90000..99999`) & `SDK Sandbox` (`20000..29999`) host attribution and native zero-polling **HMA-OSS** auto-sync.
+  - `FuseVeil` focuses strictly on **shared-storage VFS/FUSE visibility**, while `fgetpriority` focuses strictly on **UID priority syscalls**. Their control channels, hook points, and Tier-2 `raw-veneer` slots are completely orthogonal and run side-by-side with **HMA-OSS** with zero conflict.
+
 ## Licensing & Attribution
 
 - **Kernel Module (`kernel/`)**: Licensed under **GPL-2.0-only** ([LICENSE](LICENSE)).
