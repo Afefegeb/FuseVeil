@@ -38,21 +38,6 @@ MODULE_PARM_DESC(kallsyms_lookup_name_fn, "Optional kallsyms_lookup_name address
 static void *fv_vfs_handle;
 static void *fv_raw_handles[FV_RAW_SLOT_COUNT];
 
-static bool fv_filter_user_path_at(const char *sym, void *ctx)
-{
-	(void)ctx;
-	if (!sym || !sym[0])
-		return false;
-	if (strstarts(sym, "user_path_at") ||
-	    strstarts(sym, "path_mount") ||
-	    strstarts(sym, "do_mount") ||
-	    strstarts(sym, "do_move_mount") ||
-	    strstarts(sym, "do_umount") ||
-	    strstarts(sym, "init_"))
-		return false;
-	return true;
-}
-
 static bool fv_filter_do_sys_open(const char *sym, void *ctx)
 {
 	(void)ctx;
@@ -160,21 +145,6 @@ static void fv_detach_all_hooks(void)
 static int fv_install_all_hooks(void)
 {
 	const struct fv_raw_hook_spec specs[FV_RAW_SLOT_COUNT] = {
-		[FV_RAW_USER_PATH_AT] = {
-			.slot = FV_RAW_USER_PATH_AT,
-			.hook_bit = FV_HOOK_USER_PATH_AT,
-			.check_putname = false,
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-			.name = "fv_user_path_at_empty",
-			.sym_names = { "user_path_at_empty", NULL },
-#else
-			.name = "fv_user_path_at",
-			.sym_names = { "user_path_at", NULL },
-#endif
-			.orig_stub_addr = (uintptr_t)&fv_orig_user_path_at,
-			.hook_fn_addr = (uintptr_t)&fv_hook_user_path_at,
-			.filter = fv_filter_user_path_at,
-		},
 		[FV_RAW_DO_SYS_OPEN] = {
 			.slot = FV_RAW_DO_SYS_OPEN,
 			.hook_bit = FV_HOOK_DO_SYS_OPEN,
@@ -272,17 +242,19 @@ static int fv_install_all_hooks(void)
 	unsigned int s;
 	int ret;
 
-	/* 1. Register 4 shared VFS chain hooks with KShunt Hub (priority = 10) */
-	ret = ksh_api_vfs_register(fv_ksh_api, &fv_vfs_ops, &fv_vfs_handle);
+	/* 1. Register 5 shared VFS chain hooks with KShunt Hub v1.1.0+ (priority = 10) */
+	ret = ksh_api_vfs_register_ex(fv_ksh_api, &fv_vfs_ops,
+				      sizeof(fv_vfs_ops), &fv_vfs_handle);
 	if (ret) {
-		pr_err("KShunt vfs_register failed: %d\n", ret);
+		pr_err("KShunt vfs_register_ex failed: %d\n", ret);
 		return ret;
 	}
-	mask |= FV_HOOK_ITERATE_DIR | FV_HOOK_FILENAME_LOOKUP |
-		FV_HOOK_DO_FILP_OPEN | FV_HOOK_PATH_OPENAT;
-	total_sites += 4U;
+	mask |= FV_HOOK_ITERATE_DIR | FV_HOOK_USER_PATH_AT |
+		FV_HOOK_FILENAME_LOOKUP | FV_HOOK_DO_FILP_OPEN |
+		FV_HOOK_PATH_OPENAT;
+	total_sites += 5U;
 
-	/* 2. Attach 10 FuseVeil-exclusive hooks via KShunt shared veneer/raw engine */
+	/* 2. Attach 9 FuseVeil-exclusive hooks via KShunt shared veneer/raw engine */
 	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
 		bool scanned_putname = false;
 		unsigned int patched = 0;

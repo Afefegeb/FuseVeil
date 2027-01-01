@@ -33,8 +33,7 @@ static __nocfi inline void fv_call_putname(struct filename *name)
 
 /* Exclusive raw hooks attached via KShunt api->raw_attach_hook() */
 enum fv_raw_slot_id {
-	FV_RAW_USER_PATH_AT = 0,
-	FV_RAW_DO_SYS_OPEN,
+	FV_RAW_DO_SYS_OPEN = 0,
 	FV_RAW_DO_SYS_OPENAT2,
 	FV_RAW_DO_MKDIRAT,
 	FV_RAW_DO_MKNODAT,
@@ -48,7 +47,6 @@ enum fv_raw_slot_id {
 
 static bool fv_slot_consumes_filename[FV_RAW_SLOT_COUNT];
 
-KSH_DEFINE_ORIG_STUB(fv_orig_user_path_at);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_sys_open);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_sys_openat2);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
@@ -59,13 +57,6 @@ KSH_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
 KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
 KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr_nosec);
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
-				struct path *path, int *empty);
-#else
-extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
-				struct path *path);
-#endif
 extern long fv_orig_do_sys_open(int dfd, const char __user *filename,
 				int flags, umode_t mode);
 extern long fv_orig_do_sys_openat2(int dfd, const char __user *filename,
@@ -787,47 +778,43 @@ static noinline bool fv_user_path_maybe_non_ascii(const char __user *upath)
 }
 
 /* =========================================================================
- * Hook 1b: user_path_at_empty() (<6.11) / user_path_at() (>=6.11)
+ * Shared VFS Chain Hook 1b: user_path_at_empty() (<6.11) / user_path_at() (>=6.11)
+ *          via KShunt Hub v1.1.0+ (priority=10)
  *          Primary user-space path lookup entry (stat/fstatat/access/readlink/
  *          xattr/chdir/chmod/utimensat/statfs/inotify + fvctl dispatch)
+ *          (T7: NEVER call path_put() in user_path_post; Hub releases path once)
  * ========================================================================= */
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
-				     unsigned int flags, struct path *path,
-				     int *empty)
-#else
-static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
-				     unsigned int flags, struct path *path)
-#endif
+static int fv_vfs_user_path_pre(struct ksh_user_path_ctx *ctx)
 {
 	uint32_t uid;
 	int interest;
 	char *kbuf = NULL;
-	int ret;
 
 	/* Stealth root-only control plane intercept */
-	if (unlikely(dfd == FV_CTL_DFD_MAGIC && upath &&
+	if (unlikely(ctx->dfd == FV_CTL_DFD_MAGIC && ctx->upath &&
 		     uid_eq(current_euid(), GLOBAL_ROOT_UID))) {
 		char magic[12];
-		long n = strncpy_from_user(magic, upath, sizeof(magic) - 1);
+		long n = strncpy_from_user(magic, ctx->upath, sizeof(magic) - 1);
 
 		if (n == (long)FV_CTL_MAGIC_PATH_LEN &&
-		    memcmp(magic, FV_CTL_MAGIC_PATH, FV_CTL_MAGIC_PATH_LEN) == 0)
-			return fv_handle_ctl_from_regs();
+		    memcmp(magic, FV_CTL_MAGIC_PATH, FV_CTL_MAGIC_PATH_LEN) == 0) {
+			ctx->override_err = fv_handle_ctl_from_regs();
+			return KSH_ACT_BLOCK;
+		}
 	}
 
 	uid = fv_current_uid_val();
 	interest = fv_check_uid_interest(uid, NULL);
 	if (likely(interest == 0))
-		goto call_orig;
+		return KSH_ACT_CONTINUE;
 
-	if (interest == 1 && !fv_user_path_maybe_non_ascii(upath))
-		goto call_orig;
+	if (interest == 1 && !fv_user_path_maybe_non_ascii(ctx->upath))
+		return KSH_ACT_CONTINUE;
 
-	if (upath) {
+	if (ctx->upath) {
 		kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
-		if (kbuf && fv_copy_user_path(upath, kbuf, PATH_MAX) != 0) {
+		if (kbuf && fv_copy_user_path(ctx->upath, kbuf, PATH_MAX) != 0) {
 			kfree(kbuf);
 			kbuf = NULL;
 		}
@@ -835,93 +822,80 @@ static int fv_hook_user_path_at_impl(int dfd, const char __user *upath,
 
 	if (interest == 1 && (!kbuf || !fv_str_has_non_ascii(kbuf))) {
 		kfree(kbuf);
-		goto call_orig;
+		return KSH_ACT_CONTINUE;
 	}
 
 	if (kbuf && (interest == 2 || fv_str_has_non_ascii(kbuf))) {
-		enum fv_match_result pre = fv_classify_raw_at_masked(uid, dfd, kbuf);
+		enum fv_match_result pre = fv_classify_raw_at_masked(uid, ctx->dfd, kbuf);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			kfree(kbuf);
 			atomic64_inc(&fv_stat_unicode_guard);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 		if (pre != FV_MATCH_NONE) {
 			kfree(kbuf);
 			atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 	}
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-	ret = fv_orig_user_path_at(dfd, upath, flags, path, empty);
-#else
-	ret = fv_orig_user_path_at(dfd, upath, flags, path);
-#endif
+	ctx->priv = kbuf;
+	return KSH_ACT_CONTINUE;
+}
 
-	if (ret == 0 && path && path->dentry) {
-		enum fv_match_result res = fv_match_resolved_path(uid, path);
+static int fv_vfs_user_path_post(struct ksh_user_path_ctx *ctx)
+{
+	char *kbuf = ctx->priv;
+	uint32_t uid = fv_current_uid_val();
+	int interest = fv_check_uid_interest(uid, NULL);
 
+	ctx->priv = NULL;
+
+	if (likely(interest == 0)) {
+		kfree(kbuf);
+		return KSH_ACT_CONTINUE;
+	}
+
+	if (ctx->orig_ret == 0 && ctx->path && ctx->path->dentry) {
+		enum fv_match_result res = fv_match_resolved_path(uid, ctx->path);
+
+		kfree(kbuf);
 		if (res != FV_MATCH_NONE) {
-			path_put(path);
-			memset(path, 0, sizeof(*path));
-			kfree(kbuf);
 			if (res == FV_MATCH_UNICODE_GUARD)
 				atomic64_inc(&fv_stat_unicode_guard);
 			else
 				atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
-		kfree(kbuf);
-		return 0;
+		return KSH_ACT_CONTINUE;
 	}
 
 	if (interest == 2 && kbuf &&
-	    (ret == -ENOTDIR || ret == -EACCES || ret == -ELOOP || ret == -EPERM)) {
-		enum fv_match_result err_res = fv_classify_raw_at(uid, dfd, kbuf);
+	    (ctx->orig_ret == -ENOTDIR || ctx->orig_ret == -EACCES ||
+	     ctx->orig_ret == -ELOOP || ctx->orig_ret == -EPERM)) {
+		enum fv_match_result err_res = fv_classify_raw_at(uid, ctx->dfd, kbuf);
 
+		kfree(kbuf);
 		if (err_res != FV_MATCH_NONE) {
-			kfree(kbuf);
 			atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
+		return KSH_ACT_CONTINUE;
 	}
 
 	kfree(kbuf);
-	return ret;
-
-call_orig:
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-	return fv_orig_user_path_at(dfd, upath, flags, path, empty);
-#else
-	return fv_orig_user_path_at(dfd, upath, flags, path);
-#endif
+	return KSH_ACT_CONTINUE;
 }
 
-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
-FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
-					 unsigned int flags, struct path *path,
-					 int *empty)
+static noinline void fv_vfs_user_path_cleanup(void *priv)
 {
-	int ret;
-
-	fv_inflight_enter(FV_RAW_USER_PATH_AT);
-	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path, empty);
-	fv_inflight_exit(FV_RAW_USER_PATH_AT);
-	return ret;
+	kfree(priv);
 }
-#else
-FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
-					 unsigned int flags, struct path *path)
-{
-	int ret;
-
-	fv_inflight_enter(FV_RAW_USER_PATH_AT);
-	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path);
-	fv_inflight_exit(FV_RAW_USER_PATH_AT);
-	return ret;
-}
-#endif
 
 /* =========================================================================
  * Shared VFS Chain Hook 2: filename_lookup() via KShunt Hub
@@ -1409,6 +1383,9 @@ static const struct ksh_vfs_ops fv_vfs_ops = {
 	.path_openat_pre = fv_vfs_path_openat_pre,
 	.path_openat_post = fv_vfs_path_openat_post,
 	.path_openat_cleanup = fv_vfs_path_openat_cleanup,
+	.user_path_pre = fv_vfs_user_path_pre,
+	.user_path_post = fv_vfs_user_path_post,
+	.user_path_cleanup = fv_vfs_user_path_cleanup,
 };
 
 /* =========================================================================
