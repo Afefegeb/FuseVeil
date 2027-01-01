@@ -83,8 +83,8 @@ jobs:
             cd kernel/
             make -f Makefile.ddk modules
             llvm-strip -d fuseveil.ko
-            if llvm-nm fuseveil.ko | grep -qE " U ksh_hub_api_v1$"; then
-              echo "ERROR: fuseveil.ko must not statically link ksh_hub_api_v1"
+            if llvm-nm fuseveil.ko | grep -qE " U ksh_"; then
+              echo "ERROR: fuseveil.ko must not statically link any ksh_* symbol"
               exit 1
             fi
             mv fuseveil.ko ${{ matrix.kmi }}_arm64_fuseveil.ko

@@ -27,6 +27,7 @@ fi
 if [ -x "$SYNC" ]; then
   if [ "$1" = "--no-bg" ] || [ "$1" = "--reload" ] || [ "$BOOTED" = "1" ]; then
     sh "$SYNC" apply >/dev/null 2>&1
+    sh "$SYNC" watch-iso </dev/null >/dev/null 2>&1 9>&- &
   else
     sh "$SYNC" apply >/dev/null 2>&1
     (
@@ -37,6 +38,7 @@ if [ -x "$SYNC" ]; then
       done
       sleep 3
       sh "$SYNC" apply >/dev/null 2>&1
-    ) </dev/null >/dev/null 2>&1 &
+      sh "$SYNC" watch-iso </dev/null >/dev/null 2>&1 9>&- &
+    ) </dev/null >/dev/null 2>&1 9>&- &
   fi
 fi

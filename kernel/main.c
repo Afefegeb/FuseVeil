@@ -109,6 +109,32 @@ struct fv_raw_hook_spec {
 	ksh_caller_filter_fn filter;
 };
 
+static void fv_free_inflight_counters(void)
+{
+	unsigned int s;
+
+	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
+		if (fv_raw_inflight[s]) {
+			free_percpu(fv_raw_inflight[s]);
+			fv_raw_inflight[s] = NULL;
+		}
+	}
+}
+
+static int fv_alloc_inflight_counters(void)
+{
+	unsigned int s;
+
+	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
+		fv_raw_inflight[s] = alloc_percpu(long);
+		if (!fv_raw_inflight[s]) {
+			fv_free_inflight_counters();
+			return -ENOMEM;
+		}
+	}
+	return 0;
+}
+
 static void fv_detach_all_hooks(void)
 {
 	unsigned int s;
@@ -116,7 +142,7 @@ static void fv_detach_all_hooks(void)
 	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
 		if (fv_raw_handles[s]) {
 			ksh_api_raw_detach_hook(fv_ksh_api, fv_raw_handles[s],
-						&fv_inflight_cnt);
+						fv_raw_inflight[s]);
 			fv_raw_handles[s] = NULL;
 		}
 	}
@@ -325,8 +351,16 @@ static int __init fuseveil_init(void)
 	fv_putname_fn = ksh_client_unwrap_cfi_jt(
 		ksh_api_kallsyms_lookup(fv_ksh_api, "putname"));
 
+	ret = fv_alloc_inflight_counters();
+	if (ret) {
+		ksh_client_unbind(fv_ksh_api);
+		fv_ksh_api = NULL;
+		return ret;
+	}
+
 	ret = fv_policy_install_default();
 	if (ret) {
+		fv_free_inflight_counters();
 		ksh_client_unbind(fv_ksh_api);
 		fv_ksh_api = NULL;
 		return ret;
@@ -344,6 +378,7 @@ static int __init fuseveil_init(void)
 			fv_iso_acquired = false;
 		}
 		fv_policy_destroy_all();
+		fv_free_inflight_counters();
 		ksh_client_unbind(fv_ksh_api);
 		fv_ksh_api = NULL;
 		return ret;
@@ -355,6 +390,7 @@ static int __init fuseveil_init(void)
 static void __exit fuseveil_exit(void)
 {
 	fv_detach_all_hooks();
+	fv_free_inflight_counters();
 
 	if (fv_iso_acquired) {
 		ksh_api_iso_release(fv_ksh_api);

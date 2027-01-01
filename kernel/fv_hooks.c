@@ -648,23 +648,23 @@ static inline enum fv_match_result fv_classify_raw_at_masked(uint32_t uid, int d
 }
 
 /*
- * Per-CPU in-flight hook counter (zero cache-line bouncing on hot VFS paths).
- * Threads may enter on CPU A, sleep inside FUSE/MediaProvider, and exit on
- * CPU B; summing across all possible CPUs is exact once callsites are unpatched
- * and the first synchronize_rcu_tasks() completes.
+ * Per-slot per-CPU in-flight hook counters (zero cache-line bouncing on hot VFS
+ * paths, and zero cross-slot livelock when KShunt detaches exclusive raw hooks
+ * sequentially). Allocated in fuseveil_init() and freed only after all raw hooks
+ * have completed 4-stage drain in fuseveil_exit().
  */
-static DEFINE_PER_CPU(long, fv_inflight_cnt);
+static long __percpu *fv_raw_inflight[FV_RAW_SLOT_COUNT];
 
-static __always_inline void fv_inflight_enter(void)
+static __always_inline void fv_inflight_enter(enum fv_raw_slot_id slot)
 {
-	this_cpu_inc(fv_inflight_cnt);
+	this_cpu_inc(*fv_raw_inflight[slot]);
 	barrier();
 }
 
-static __always_inline void fv_inflight_exit(void)
+static __always_inline void fv_inflight_exit(enum fv_raw_slot_id slot)
 {
 	barrier();
-	this_cpu_dec(fv_inflight_cnt);
+	this_cpu_dec(*fv_raw_inflight[slot]);
 }
 
 /* =========================================================================
@@ -905,9 +905,9 @@ FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_USER_PATH_AT);
 	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path, empty);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_USER_PATH_AT);
 	return ret;
 }
 #else
@@ -916,9 +916,9 @@ FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_USER_PATH_AT);
 	ret = fv_hook_user_path_at_impl(dfd, upath, flags, path);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_USER_PATH_AT);
 	return ret;
 }
 #endif
@@ -1113,9 +1113,9 @@ FV_HOOK_NO_TAIL long fv_hook_do_sys_open(int dfd, const char __user *filename,
 {
 	long ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_SYS_OPEN);
 	ret = fv_hook_do_sys_open_impl(dfd, filename, flags, mode);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_SYS_OPEN);
 	return ret;
 }
 
@@ -1150,9 +1150,9 @@ FV_HOOK_NO_TAIL long fv_hook_do_sys_openat2(int dfd, const char __user *filename
 {
 	long ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_SYS_OPENAT2);
 	ret = fv_hook_do_sys_openat2_impl(dfd, filename, how);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_SYS_OPENAT2);
 	return ret;
 }
 
@@ -1451,9 +1451,9 @@ FV_HOOK_NO_TAIL long fv_hook_do_mkdirat(int dfd, const char __user *pathname, um
 {
 	long ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_MKDIRAT);
 	ret = fv_hook_do_mkdirat_impl(dfd, pathname, mode);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_MKDIRAT);
 	return ret;
 }
 
@@ -1493,9 +1493,9 @@ FV_HOOK_NO_TAIL long fv_hook_do_mknodat(int dfd, const char __user *filename,
 {
 	long ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_MKNODAT);
 	ret = fv_hook_do_mknodat_impl(dfd, filename, mode, dev);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_MKNODAT);
 	return ret;
 }
 
@@ -1547,9 +1547,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, const char __user *oldname,
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_RENAMEAT2);
 	ret = fv_hook_do_renameat2_impl(olddfd, oldname, newdfd, newname, flags);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_RENAMEAT2);
 	return ret;
 }
 #else
@@ -1578,9 +1578,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_mkdirat(int dfd, struct filename *name, umode_t m
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_MKDIRAT);
 	ret = fv_hook_do_mkdirat_impl(dfd, name, mode);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_MKDIRAT);
 	return ret;
 }
 
@@ -1611,9 +1611,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_mknodat(int dfd, struct filename *name,
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_MKNODAT);
 	ret = fv_hook_do_mknodat_impl(dfd, name, mode, dev);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_MKNODAT);
 	return ret;
 }
 
@@ -1659,9 +1659,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_renameat2(int olddfd, struct filename *from,
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_RENAMEAT2);
 	ret = fv_hook_do_renameat2_impl(olddfd, from, newdfd, to, flags);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_RENAMEAT2);
 	return ret;
 }
 #endif
@@ -1689,9 +1689,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_unlinkat(int dfd, struct filename *name)
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_UNLINKAT);
 	ret = fv_hook_do_unlinkat_impl(dfd, name);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_UNLINKAT);
 	return ret;
 }
 
@@ -1727,9 +1727,9 @@ FV_HOOK_NO_TAIL long fv_hook_do_rmdir(int dfd, const char __user *pathname)
 {
 	long ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_RMDIR);
 	ret = fv_hook_do_rmdir_impl(dfd, pathname);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_RMDIR);
 	return ret;
 }
 #else
@@ -1756,9 +1756,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_DO_RMDIR);
 	ret = fv_hook_do_rmdir_impl(dfd, name);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_DO_RMDIR);
 	return ret;
 }
 #endif
@@ -1911,9 +1911,9 @@ FV_HOOK_NO_TAIL int fv_hook_vfs_getattr(const struct path *path, struct kstat *s
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_VFS_GETATTR);
 	ret = fv_hook_vfs_getattr_impl(path, stat, request_mask, query_flags);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_VFS_GETATTR);
 	return ret;
 }
 
@@ -1932,9 +1932,9 @@ FV_HOOK_NO_TAIL int fv_hook_vfs_getattr_nosec(const struct path *path, struct ks
 {
 	int ret;
 
-	fv_inflight_enter();
+	fv_inflight_enter(FV_RAW_VFS_GETATTR_NOSEC);
 	ret = fv_hook_vfs_getattr_nosec_impl(path, stat, request_mask, query_flags);
-	fv_inflight_exit();
+	fv_inflight_exit(FV_RAW_VFS_GETATTR_NOSEC);
 	return ret;
 }
 

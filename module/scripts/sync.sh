@@ -212,15 +212,51 @@ cmd_env_info() {
     "${_bpf:-unknown}" "${_iso:-unknown}" "${_sdf:-unknown}"
 }
 
+cmd_watch_iso() {
+  _pid_file="$CFG_DIR/.iso_watch.pid"
+  if [ -r "$_pid_file" ]; then
+    _old_pid="$(cat "$_pid_file" 2>/dev/null | tr -dc '0-9')"
+    if [ -n "$_old_pid" ] && kill -0 "$_old_pid" 2>/dev/null; then
+      if tr '\0' ' ' < "/proc/$_old_pid/cmdline" 2>/dev/null | grep -q "watch-iso"; then
+        return 0
+      fi
+    fi
+  fi
+
+  printf '%s\n' "$$" > "$_pid_file" 2>/dev/null
+  trap 'rm -f "$_pid_file" 2>/dev/null' EXIT INT TERM
+
+  _last_sig=""
+  while :; do
+    [ -f "$MODDIR/disable" ] && break
+    [ -x "$CTL" ] || break
+    if [ ! -d /sys/module/fuseveil ] && ! lsmod 2>/dev/null | grep -qw fuseveil; then
+      break
+    fi
+
+    _pkg_meta="$(stat -c '%Y:%s' "$PKG_LIST" 2>/dev/null)"
+    _ss_pid="$(pidof system_server 2>/dev/null | awk '{print $1}')"
+    _sig="${_pkg_meta}|${_ss_pid}"
+    if [ -n "$_ss_pid" ] && [ "$_sig" != "$_last_sig" ]; then
+      if "$CTL" sync-iso "$_ss_pid" "$PKG_LIST" >/dev/null 2>&1; then
+        _last_sig="$_sig"
+      fi
+    fi
+    sleep 5
+  done
+  rm -f "$_pid_file" 2>/dev/null
+}
+
 case "$1" in
   apply)         cmd_apply ;;
   get-config)    cmd_get_config ;;
   reset-default) cmd_reset_default ;;
   list-apps)     cmd_list_apps ;;
   env-info)      cmd_env_info ;;
+  watch-iso)     cmd_watch_iso ;;
   reload-ko)     sh "$MODDIR/service.sh" --reload ;;
   *)
-    echo "usage: sync.sh <apply|get-config|reset-default|list-apps|env-info|reload-ko>"
+    echo "usage: sync.sh <apply|get-config|reset-default|list-apps|env-info|watch-iso|reload-ko>"
     exit 2
     ;;
 esac

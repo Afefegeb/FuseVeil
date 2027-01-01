@@ -904,7 +904,9 @@ function renderHome() {
 
   document.getElementById('engineDetail1').textContent =
     st && st.loaded
-      ? (isZh ? `模式：${st.backend} · 挂钩点：${st.patched_callsites}` : `Mode: ${st.backend} · Sites: ${st.patched_callsites}`)
+      ? (st.backend === 'kshunt'
+          ? (isZh ? `KShunt 托管 · 挂钩点：${st.patched_callsites}` : `KShunt hosted · Sites: ${st.patched_callsites}`)
+          : (isZh ? `模式：${st.backend} · 挂钩点：${st.patched_callsites}` : `Mode: ${st.backend} · Sites: ${st.patched_callsites}`))
       : (isZh ? '模块未加载' : 'Offline');
   document.getElementById('engineDetail2').textContent =
     st && st.loaded
