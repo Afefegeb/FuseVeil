@@ -360,7 +360,7 @@ function demoExec(cmd) {
       stdout: JSON.stringify({
         loaded: true,
         proto: 1,
-        backend: 'raw-veneer',
+        backend: 'kshunt',
         hook_mask: 0x3fff,
         enabled: state.draft.enabled,
         flags: 121,

@@ -19,7 +19,7 @@
 #define _FV_HOOKS_C
 
 #include "kernel.h"
-#include "arm64_branch_patch.h"
+#include "../core/include/kshunt_abi.h"
 #include "fv_ctl.h"
 
 /* Runtime-resolved putname() for consuming VFS mutation helpers (5.10 - 6.14) */
@@ -31,59 +31,34 @@ static __nocfi inline void fv_call_putname(struct filename *name)
 		((void (*)(struct filename *))fv_putname_fn)(name);
 }
 
-enum fv_hook_slot_id {
-	FV_SLOT_ITERATE_DIR = 0,
-	FV_SLOT_USER_PATH_AT,
-	FV_SLOT_FILENAME_LOOKUP,
-	FV_SLOT_DO_SYS_OPEN,
-	FV_SLOT_DO_SYS_OPENAT2,
-	FV_SLOT_DO_FILP_OPEN,
-	FV_SLOT_PATH_OPENAT,
-	FV_SLOT_DO_MKDIRAT,
-	FV_SLOT_DO_MKNODAT,
-	FV_SLOT_DO_UNLINKAT,
-	FV_SLOT_DO_RMDIR,
-	FV_SLOT_DO_RENAMEAT2,
-	FV_SLOT_VFS_GETATTR,
-	FV_SLOT_VFS_GETATTR_NOSEC,
-	FV_SLOT_COUNT,
+/* Exclusive raw hooks attached via KShunt api->raw_attach_hook() */
+enum fv_raw_slot_id {
+	FV_RAW_USER_PATH_AT = 0,
+	FV_RAW_DO_SYS_OPEN,
+	FV_RAW_DO_SYS_OPENAT2,
+	FV_RAW_DO_MKDIRAT,
+	FV_RAW_DO_MKNODAT,
+	FV_RAW_DO_UNLINKAT,
+	FV_RAW_DO_RMDIR,
+	FV_RAW_DO_RENAMEAT2,
+	FV_RAW_VFS_GETATTR,
+	FV_RAW_VFS_GETATTR_NOSEC,
+	FV_RAW_SLOT_COUNT,
 };
 
-static bool fv_slot_consumes_filename[FV_SLOT_COUNT];
+static bool fv_slot_consumes_filename[FV_RAW_SLOT_COUNT];
 
-#define FV_ORIG_STUB_MAX_INSNS 5U
+KSH_DEFINE_ORIG_STUB(fv_orig_user_path_at);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_sys_open);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_sys_openat2);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_mknodat);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_unlinkat);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
+KSH_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
+KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
+KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr_nosec);
 
-#define FV_DEFINE_ORIG_STUB(name) \
-	__asm__ ( \
-		"\n .text" \
-		"\n .p2align 2" \
-		"\n .global " #name \
-		"\n " #name ":" \
-		"\n hint #34" \
-		"\n nop" \
-		"\n nop" \
-		"\n nop" \
-		"\n nop" \
-		"\n nop" \
-		"\n brk #1" \
-	)
-
-FV_DEFINE_ORIG_STUB(fv_orig_iterate_dir);
-FV_DEFINE_ORIG_STUB(fv_orig_user_path_at);
-FV_DEFINE_ORIG_STUB(fv_orig_filename_lookup);
-FV_DEFINE_ORIG_STUB(fv_orig_do_sys_open);
-FV_DEFINE_ORIG_STUB(fv_orig_do_sys_openat2);
-FV_DEFINE_ORIG_STUB(fv_orig_do_filp_open);
-FV_DEFINE_ORIG_STUB(fv_orig_path_openat);
-FV_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
-FV_DEFINE_ORIG_STUB(fv_orig_do_mknodat);
-FV_DEFINE_ORIG_STUB(fv_orig_do_unlinkat);
-FV_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
-FV_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
-FV_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
-FV_DEFINE_ORIG_STUB(fv_orig_vfs_getattr_nosec);
-
-extern int fv_orig_iterate_dir(struct file *file, struct dir_context *ctx);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
 				struct path *path, int *empty);
@@ -91,16 +66,10 @@ extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int f
 extern int fv_orig_user_path_at(int dfd, const char __user *name, unsigned int flags,
 				struct path *path);
 #endif
-extern int fv_orig_filename_lookup(int dfd, struct filename *name, unsigned int flags,
-				   struct path *path, const struct path *root);
 extern long fv_orig_do_sys_open(int dfd, const char __user *filename,
 				int flags, umode_t mode);
 extern long fv_orig_do_sys_openat2(int dfd, const char __user *filename,
 				   struct open_how *how);
-extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
-					 const struct open_flags *op);
-extern struct file *fv_orig_path_openat(void *nd, const struct open_flags *op,
-					unsigned int flags);
 extern int fv_orig_do_unlinkat(int dfd, struct filename *name);
 extern int fv_orig_vfs_getattr(const struct path *path, struct kstat *stat,
 			       u32 request_mask, unsigned int query_flags);
@@ -137,9 +106,23 @@ static inline bool fv_str_has_non_ascii(const char *s)
 	return false;
 }
 
+/*
+ * Effective caller UID with pure-kernel isolatedProcess (90000..99999) host
+ * attribution via KShunt Hub. Closes host->isolated dirfd bypasses cleanly.
+ */
 static inline uint32_t fv_current_uid_val(void)
 {
-	return from_kuid_munged(&init_user_ns, current_uid());
+	uint32_t uid = from_kuid_munged(&init_user_ns, current_uid());
+	uint32_t appid = uid % FV_AID_USER_OFFSET;
+
+	if (unlikely(appid >= 90000U && appid <= 99999U && fv_ksh_api)) {
+		u32 user_id = uid / FV_AID_USER_OFFSET;
+		s32 host_appid = ksh_api_iso_query_host_appid(fv_ksh_api, uid, &user_id);
+
+		if (host_appid >= (s32)FV_AID_APP_START && host_appid <= 19999)
+			return user_id * FV_AID_USER_OFFSET + (uint32_t)host_appid;
+	}
+	return uid;
 }
 
 /*
@@ -684,122 +667,92 @@ static __always_inline void fv_inflight_exit(void)
 	this_cpu_dec(fv_inflight_cnt);
 }
 
-static long fv_inflight_sum(void)
-{
-	long sum = 0;
-	int cpu;
-
-	smp_mb();
-	for_each_possible_cpu(cpu)
-		sum += READ_ONCE(*per_cpu_ptr(&fv_inflight_cnt, cpu));
-	return sum;
-}
-
 /* =========================================================================
- * Hook 1: iterate_dir() - directory enumeration filter
+ * Shared VFS Chain Hook 1: iterate_dir() via KShunt Hub
  * ========================================================================= */
 
-struct fv_dir_ctx {
-	struct dir_context ctx;
-	struct dir_context *orig;
+struct fv_dir_iter_priv {
 	uint32_t uid;
 	bool is_public;
+	char *pbuf;
 	const char *parent_rel;
 	size_t parent_len;
-	unsigned int emitted;
-	unsigned int hidden;
 };
 
-static FV_FILLDIR_RET fv_filldir_actor(struct dir_context *ctx, const char *name,
-				       int namlen, loff_t offset, u64 ino,
-				       unsigned int d_type)
+static bool fv_vfs_dir_begin(struct ksh_dir_iter_ctx *ctx)
 {
-	struct fv_dir_ctx *fctx = container_of(ctx, struct fv_dir_ctx, ctx);
-	struct fv_policy_rcu *pol;
-	bool hide = false;
-
-	if (namlen > 0) {
-		rcu_read_lock();
-		pol = rcu_dereference(fv_active_policy);
-		if (pol) {
-			hide = fv_policy_should_hide_dirent(&pol->view, fctx->uid,
-							    fctx->is_public,
-							    fctx->parent_rel,
-							    fctx->parent_len,
-							    name, (size_t)namlen);
-		}
-		rcu_read_unlock();
-	}
-
-	if (hide) {
-		fctx->hidden++;
-		atomic64_inc(&fv_stat_readdir);
-		return FV_FILLDIR_CONT;
-	}
-
-	fctx->emitted++;
-	fctx->orig->pos = ctx->pos;
-	return fctx->orig->actor(fctx->orig, name, namlen, offset, ino, d_type);
-}
-
-static int fv_hook_iterate_dir_impl(struct file *file, struct dir_context *ctx)
-{
-	uint32_t uid = fv_current_uid_val();
-	int interest;
+	uint32_t uid;
 	char *pbuf = NULL;
 	const char *p;
 	size_t plen = 0;
 	bool is_public = false;
 	const char *rel = NULL;
 	size_t rel_len = 0;
-	struct fv_dir_ctx fctx;
-	int ret;
+	struct fv_dir_iter_priv *priv;
 
-	if (unlikely(!file || !ctx || !ctx->actor))
-		return fv_orig_iterate_dir(file, ctx);
+	if (unlikely(!ctx || !ctx->file))
+		return false;
 
-	interest = fv_check_uid_interest(uid, NULL);
-	if (likely(interest < 2))
-		return fv_orig_iterate_dir(file, ctx);
+	uid = fv_current_uid_val();
+	if (likely(fv_check_uid_interest(uid, NULL) < 2))
+		return false;
 
-	p = fv_path_to_str_alloc(&file->f_path, &pbuf, &plen);
+	p = fv_path_to_str_alloc(&ctx->file->f_path, &pbuf, &plen);
 	if (!p || !fv_extract_storage_root(p, plen, &is_public, &rel, &rel_len)) {
 		kfree(pbuf);
-		return fv_orig_iterate_dir(file, ctx);
+		return false;
 	}
 
-	fctx.ctx.actor = fv_filldir_actor;
-	fctx.ctx.pos = ctx->pos;
-	fctx.orig = ctx;
-	fctx.uid = uid;
-	fctx.is_public = is_public;
-	fctx.parent_rel = rel;
-	fctx.parent_len = rel_len;
-
-	do {
-		loff_t before_pos = fctx.ctx.pos;
-
-		fctx.emitted = 0;
-		fctx.hidden = 0;
-		ret = fv_orig_iterate_dir(file, &fctx.ctx);
-		if (ret < 0 || fctx.emitted > 0 || fctx.hidden == 0 ||
-		    fctx.ctx.pos == before_pos)
-			break;
-	} while (!signal_pending(current));
-
-	ctx->pos = fctx.ctx.pos;
-	kfree(pbuf);
-	return ret;
+	priv = kmalloc(sizeof(*priv), GFP_KERNEL);
+	if (!priv) {
+		kfree(pbuf);
+		return false;
+	}
+	priv->uid = uid;
+	priv->is_public = is_public;
+	priv->pbuf = pbuf;
+	priv->parent_rel = rel;
+	priv->parent_len = rel_len;
+	ctx->priv = priv;
+	return true;
 }
 
-FV_HOOK_NO_TAIL int fv_hook_iterate_dir(struct file *file, struct dir_context *ctx)
+static bool fv_vfs_dirent_hide(const struct ksh_dirent_ctx *ctx)
 {
-	int ret;
+	const struct fv_dir_iter_priv *priv = ctx ? ctx->priv : NULL;
+	struct fv_policy_rcu *pol;
+	bool hide = false;
 
-	fv_inflight_enter();
-	ret = fv_hook_iterate_dir_impl(file, ctx);
-	fv_inflight_exit();
-	return ret;
+	if (!priv || !ctx->name || ctx->namlen <= 0)
+		return false;
+
+	rcu_read_lock();
+	pol = rcu_dereference(fv_active_policy);
+	if (pol) {
+		hide = fv_policy_should_hide_dirent(&pol->view, priv->uid,
+						    priv->is_public,
+						    priv->parent_rel,
+						    priv->parent_len,
+						    ctx->name, (size_t)ctx->namlen);
+	}
+	rcu_read_unlock();
+
+	if (hide) {
+		atomic64_inc(&fv_stat_readdir);
+		return true;
+	}
+	return false;
+}
+
+static void fv_vfs_dir_end(struct ksh_dir_iter_ctx *ctx)
+{
+	struct fv_dir_iter_priv *priv = ctx ? ctx->priv : NULL;
+
+	if (priv) {
+		kfree(priv->pbuf);
+		kfree(priv);
+		ctx->priv = NULL;
+	}
 }
 
 static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size_t cap)
@@ -971,86 +924,86 @@ FV_HOOK_NO_TAIL int fv_hook_user_path_at(int dfd, const char __user *upath,
 #endif
 
 /* =========================================================================
- * Hook 2: filename_lookup() - direct callers (vfs_statx 6.1+, do_linkat, etc.)
- *         + stealth root-only fvctl command dispatch
+ * Shared VFS Chain Hook 2: filename_lookup() via KShunt Hub
+ *   + stealth root-only fvctl command dispatch
+ *   (T7: NEVER call path_put() in lookup_post; Hub releases path once on BLOCK)
  * ========================================================================= */
 
-static int fv_hook_filename_lookup_impl(int dfd, struct filename *name,
-					unsigned int flags,
-					struct path *path,
-					const struct path *root)
+static int fv_vfs_lookup_pre(struct ksh_lookup_ctx *ctx)
 {
 	uint32_t uid;
 	int interest;
-	int ret;
 
-	if (unlikely(dfd == FV_CTL_DFD_MAGIC && name && !IS_ERR(name) &&
-		     name->name && strcmp(name->name, FV_CTL_MAGIC_PATH) == 0))
-		return fv_handle_ctl_from_regs();
+	if (unlikely(ctx->dfd == FV_CTL_DFD_MAGIC && ctx->name && !IS_ERR(ctx->name) &&
+		     ctx->name->name && strcmp(ctx->name->name, FV_CTL_MAGIC_PATH) == 0)) {
+		ctx->override_err = fv_handle_ctl_from_regs();
+		return KSH_ACT_BLOCK;
+	}
 
 	uid = fv_current_uid_val();
 	interest = fv_check_uid_interest(uid, NULL);
 	if (likely(interest == 0))
-		return fv_orig_filename_lookup(dfd, name, flags, path, root);
+		return KSH_ACT_CONTINUE;
 
-	if (interest == 1 && (!name || IS_ERR(name) || !fv_str_has_non_ascii(name->name)))
-		return fv_orig_filename_lookup(dfd, name, flags, path, root);
+	if (interest == 1 && (!ctx->name || IS_ERR(ctx->name) ||
+			      !fv_str_has_non_ascii(ctx->name->name)))
+		return KSH_ACT_CONTINUE;
 
-	if (name && !IS_ERR(name) && name->name &&
-	    (interest == 2 || fv_str_has_non_ascii(name->name))) {
-		enum fv_match_result pre = fv_classify_raw_at_masked(uid, dfd, name->name);
+	if (ctx->name && !IS_ERR(ctx->name) && ctx->name->name &&
+	    (interest == 2 || fv_str_has_non_ascii(ctx->name->name))) {
+		enum fv_match_result pre = fv_classify_raw_at_masked(uid, ctx->dfd, ctx->name->name);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			atomic64_inc(&fv_stat_unicode_guard);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 		if (pre != FV_MATCH_NONE) {
 			atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 	}
 
-	ret = fv_orig_filename_lookup(dfd, name, flags, path, root);
-	if (ret == 0 && path && path->dentry) {
-		enum fv_match_result res = fv_match_resolved_path(uid, path);
+	return KSH_ACT_CONTINUE;
+}
+
+static int fv_vfs_lookup_post(struct ksh_lookup_ctx *ctx)
+{
+	uint32_t uid = fv_current_uid_val();
+	int interest = fv_check_uid_interest(uid, NULL);
+
+	if (likely(interest == 0))
+		return KSH_ACT_CONTINUE;
+
+	if (ctx->orig_ret == 0 && ctx->path && ctx->path->dentry) {
+		enum fv_match_result res = fv_match_resolved_path(uid, ctx->path);
 
 		if (res != FV_MATCH_NONE) {
-			path_put(path);
-			memset(path, 0, sizeof(*path));
 			if (res == FV_MATCH_UNICODE_GUARD)
 				atomic64_inc(&fv_stat_unicode_guard);
 			else
 				atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
-		return 0;
+		return KSH_ACT_CONTINUE;
 	}
 
 	if (interest == 2 &&
-	    (ret == -ENOTDIR || ret == -EACCES || ret == -ELOOP || ret == -EPERM) &&
-	    name && !IS_ERR(name) && name->name) {
-		enum fv_match_result err_res = fv_classify_raw_at(uid, dfd, name->name);
+	    (ctx->orig_ret == -ENOTDIR || ctx->orig_ret == -EACCES ||
+	     ctx->orig_ret == -ELOOP || ctx->orig_ret == -EPERM) &&
+	    ctx->name && !IS_ERR(ctx->name) && ctx->name->name) {
+		enum fv_match_result err_res = fv_classify_raw_at(uid, ctx->dfd, ctx->name->name);
 
 		if (err_res != FV_MATCH_NONE) {
 			atomic64_inc(&fv_stat_lookup);
-			return -ENOENT;
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 	}
 
-	return ret;
-}
-
-FV_HOOK_NO_TAIL int fv_hook_filename_lookup(int dfd, struct filename *name,
-					    unsigned int flags,
-					    struct path *path,
-					    const struct path *root)
-{
-	int ret;
-
-	fv_inflight_enter();
-	ret = fv_hook_filename_lookup_impl(dfd, name, flags, path, root);
-	fv_inflight_exit();
-	return ret;
+	return KSH_ACT_CONTINUE;
 }
 
 /* =========================================================================
@@ -1204,102 +1157,141 @@ FV_HOOK_NO_TAIL long fv_hook_do_sys_openat2(int dfd, const char __user *filename
 }
 
 /* =========================================================================
- * Hook 3c: do_filp_open() - execve / io_uring / direct non-inlined callers
+ * Shared VFS Chain Hook 3c: do_filp_open() via KShunt Hub
+ *   (T7: NEVER call fput() in filp_open_post; Hub releases file once on BLOCK)
  * ========================================================================= */
 
-static struct file *fv_hook_do_filp_open_impl(int dfd, struct filename *pathname,
-					      const struct open_flags *op)
+static int fv_vfs_filp_open_pre(struct ksh_filp_open_ctx *ctx)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
 	int interest = fv_check_uid_interest(uid, &mut_guard);
 	int open_flag = 0;
-	struct file *f;
 
 	if (likely(interest == 0))
-		return fv_orig_do_filp_open(dfd, pathname, op);
+		return KSH_ACT_CONTINUE;
 
-	if (interest == 1 && (!pathname || IS_ERR(pathname) || !fv_str_has_non_ascii(pathname->name)))
-		return fv_orig_do_filp_open(dfd, pathname, op);
+	if (interest == 1 && (!ctx->pathname || IS_ERR(ctx->pathname) ||
+			      !fv_str_has_non_ascii(ctx->pathname->name)))
+		return KSH_ACT_CONTINUE;
 
-	if (op)
-		open_flag = *(const int *)op;
+	if (ctx->op)
+		open_flag = *(const int *)ctx->op;
 
-	if (pathname && !IS_ERR(pathname) && pathname->name) {
-		enum fv_match_result pre = fv_classify_raw_at_opts(uid, dfd, pathname->name,
-								   false, !(open_flag & O_CREAT));
+	if (ctx->pathname && !IS_ERR(ctx->pathname) && ctx->pathname->name) {
+		enum fv_match_result pre = fv_classify_raw_at_opts(uid, ctx->dfd,
+								   ctx->pathname->name,
+								   false,
+								   !(open_flag & O_CREAT));
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
 			atomic64_inc(&fv_stat_unicode_guard);
-			return ERR_PTR(-ENOENT);
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 		if (pre == FV_MATCH_EXACT && (open_flag & O_CREAT) && mut_guard) {
 			atomic64_inc(&fv_stat_mutation);
-			return ERR_PTR(-EPERM);
+			ctx->override_err = -EPERM;
+			return KSH_ACT_BLOCK;
 		}
 		if (pre != FV_MATCH_NONE) {
 			atomic64_inc(&fv_stat_open);
-			return ERR_PTR(-ENOENT);
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
 	}
 
-	f = fv_orig_do_filp_open(dfd, pathname, op);
-	if (!IS_ERR(f)) {
-		enum fv_match_result res = fv_match_resolved_path(uid, &f->f_path);
+	return KSH_ACT_CONTINUE;
+}
+
+static int fv_vfs_filp_open_post(struct ksh_filp_open_ctx *ctx)
+{
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+	int open_flag = ctx->op ? *(const int *)ctx->op : 0;
+
+	if (likely(interest == 0))
+		return KSH_ACT_CONTINUE;
+
+	if (!IS_ERR_OR_NULL(ctx->filp)) {
+		enum fv_match_result res = fv_match_resolved_path(uid, &ctx->filp->f_path);
 
 		if (res != FV_MATCH_NONE) {
-			fput(f);
 			if (res == FV_MATCH_UNICODE_GUARD)
 				atomic64_inc(&fv_stat_unicode_guard);
 			else
 				atomic64_inc(&fv_stat_open);
-			return ERR_PTR(-ENOENT);
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
-		return f;
+		return KSH_ACT_CONTINUE;
 	}
 
-	if (interest == 2 && pathname && !IS_ERR(pathname) && pathname->name) {
-		long err = PTR_ERR(f);
+	if (interest == 2 && IS_ERR(ctx->filp) &&
+	    ctx->pathname && !IS_ERR(ctx->pathname) && ctx->pathname->name) {
+		long err = PTR_ERR(ctx->filp);
 
 		if (err == -EEXIST || err == -EISDIR || err == -ENOTDIR ||
 		    err == -EACCES || err == -ELOOP) {
-			enum fv_match_result err_res = fv_classify_raw_at(uid, dfd, pathname->name);
+			enum fv_match_result err_res =
+				fv_classify_raw_at(uid, ctx->dfd, ctx->pathname->name);
 
 			if (err_res == FV_MATCH_EXACT && (open_flag & O_CREAT) && mut_guard) {
 				atomic64_inc(&fv_stat_mutation);
-				return ERR_PTR(-EPERM);
+				ctx->override_err = -EPERM;
+				return KSH_ACT_BLOCK;
 			}
 			if (err_res != FV_MATCH_NONE) {
 				atomic64_inc(&fv_stat_open);
-				return ERR_PTR(-ENOENT);
+				ctx->override_err = -ENOENT;
+				return KSH_ACT_BLOCK;
 			}
 		}
 	}
 
-	return f;
-}
-
-FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *pathname,
-						  const struct open_flags *op)
-{
-	struct file *f;
-
-	fv_inflight_enter();
-	f = fv_hook_do_filp_open_impl(dfd, pathname, op);
-	fv_inflight_exit();
-	return f;
+	return KSH_ACT_CONTINUE;
 }
 
 /* =========================================================================
- * Hook 3d: path_openat() - catches openat/openat2 when Clang ThinLTO + PGO
- *          inlines do_sys_open() + do_sys_openat2() + do_filp_open() all the
- *          way into __arm64_sys_openat (e.g. Android 13+ GKI .text.hot).
- *          Never dereferences version-private struct nameidata.
+ * Shared VFS Chain Hook 3d: path_openat() via KShunt Hub
+ *   Never dereferences version-private struct nameidata.
+ *   (T7: NEVER call fput() in path_openat_post; Hub releases file once on BLOCK)
  * ========================================================================= */
 
-static struct file *fv_hook_path_openat_impl(void *nd,
-					     const struct open_flags *op,
-					     unsigned int flags)
+static inline void fv_extract_open_syscall_args(const struct open_flags *op,
+						int *dfd_out,
+						const char __user **ufilename_out,
+						int *open_flag_out)
+{
+	struct pt_regs *regs = task_pt_regs(current);
+
+	*dfd_out = AT_FDCWD;
+	*ufilename_out = NULL;
+	*open_flag_out = op ? *(const int *)op : 0;
+
+	if (!regs || !user_mode(regs))
+		return;
+
+#ifdef CONFIG_COMPAT
+	if (is_compat_task()) {
+		if (regs->syscallno == 322 || regs->syscallno == 437) {
+			*dfd_out = (int)(s32)regs->regs[0];
+			*ufilename_out = (const char __user *)(uintptr_t)(uint32_t)regs->regs[1];
+		} else if (regs->syscallno == 5 || regs->syscallno == 8) {
+			*dfd_out = AT_FDCWD;
+			*ufilename_out = (const char __user *)(uintptr_t)(uint32_t)regs->regs[0];
+		}
+		return;
+	}
+#endif
+	if (regs->syscallno == 56 || regs->syscallno == 437) {
+		*dfd_out = (int)(s32)regs->regs[0];
+		*ufilename_out = (const char __user *)regs->regs[1];
+	}
+}
+
+static int fv_vfs_path_openat_pre(struct ksh_path_openat_ctx *ctx)
 {
 	uint32_t uid = fv_current_uid_val();
 	bool mut_guard = false;
@@ -1308,79 +1300,71 @@ static struct file *fv_hook_path_openat_impl(void *nd,
 	int dfd = AT_FDCWD;
 	int open_flag = 0;
 	char *kbuf = NULL;
-	struct file *f;
 
 	if (likely(interest == 0))
-		return fv_orig_path_openat(nd, op, flags);
+		return KSH_ACT_CONTINUE;
 
-	if (op)
-		open_flag = *(const int *)op;
-
-	{
-		struct pt_regs *regs = task_pt_regs(current);
-
-		if (regs && user_mode(regs)) {
-#ifdef CONFIG_COMPAT
-			if (is_compat_task()) {
-				if (regs->syscallno == 322 || regs->syscallno == 437) {
-					/* __NR_compat_openat / __NR_compat_openat2 */
-					dfd = (int)(s32)regs->regs[0];
-					ufilename = (const char __user *)(uintptr_t)(uint32_t)regs->regs[1];
-				} else if (regs->syscallno == 5 || regs->syscallno == 8) {
-					/* __NR_compat_open / __NR_compat_creat */
-					dfd = AT_FDCWD;
-					ufilename = (const char __user *)(uintptr_t)(uint32_t)regs->regs[0];
-				}
-			} else
-#endif
-			{
-				if (regs->syscallno == 56 || regs->syscallno == 437) {
-					/* ARM64 __NR_openat (56) / __NR_openat2 (437) */
-					dfd = (int)(s32)regs->regs[0];
-					ufilename = (const char __user *)regs->regs[1];
-				}
-			}
-		}
-	}
+	fv_extract_open_syscall_args(ctx->op, &dfd, &ufilename, &open_flag);
 
 	if (interest == 1) {
-		if (!ufilename || !(flags & LOOKUP_RCU))
-			return fv_orig_path_openat(nd, op, flags);
+		if (!ufilename || !(ctx->flags & LOOKUP_RCU))
+			return KSH_ACT_CONTINUE;
 		if (!fv_user_path_maybe_non_ascii(ufilename))
-			return fv_orig_path_openat(nd, op, flags);
+			return KSH_ACT_CONTINUE;
 	}
 
-	/* Run pre-check once on the initial LOOKUP_RCU pass (before FUSE I/O) */
-	if (ufilename && (flags & LOOKUP_RCU)) {
+	if (ufilename && (ctx->flags & LOOKUP_RCU)) {
 		long pre = fv_open_user_precheck(uid, interest, mut_guard,
 						 dfd, ufilename, open_flag, &kbuf);
-
-		if (pre < 0)
-			return ERR_PTR(pre);
+		if (pre < 0) {
+			ctx->override_err = (int)pre;
+			return KSH_ACT_BLOCK;
+		}
+		ctx->priv = kbuf;
 	}
 
-	f = fv_orig_path_openat(nd, op, flags);
-	if (!IS_ERR(f)) {
-		enum fv_match_result res = fv_match_resolved_path(uid, &f->f_path);
+	return KSH_ACT_CONTINUE;
+}
 
+static int fv_vfs_path_openat_post(struct ksh_path_openat_ctx *ctx)
+{
+	char *kbuf = ctx->priv;
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+
+	ctx->priv = NULL;
+
+	if (likely(interest == 0)) {
+		kfree(kbuf);
+		return KSH_ACT_CONTINUE;
+	}
+
+	if (!IS_ERR_OR_NULL(ctx->filp)) {
+		enum fv_match_result res = fv_match_resolved_path(uid, &ctx->filp->f_path);
+
+		kfree(kbuf);
 		if (res != FV_MATCH_NONE) {
-			fput(f);
-			kfree(kbuf);
 			if (res == FV_MATCH_UNICODE_GUARD)
 				atomic64_inc(&fv_stat_unicode_guard);
 			else
 				atomic64_inc(&fv_stat_open);
-			return ERR_PTR(-ENOENT);
+			ctx->override_err = -ENOENT;
+			return KSH_ACT_BLOCK;
 		}
-		kfree(kbuf);
-		return f;
+		return KSH_ACT_CONTINUE;
 	}
 
-	if (interest == 2) {
-		long err = PTR_ERR(f);
+	if (interest == 2 && IS_ERR(ctx->filp)) {
+		long err = PTR_ERR(ctx->filp);
 
 		if (err == -EEXIST || err == -EISDIR || err == -ENOTDIR ||
 		    err == -EACCES || err == -ELOOP) {
+			const char __user *ufilename = NULL;
+			int dfd = AT_FDCWD;
+			int open_flag = 0;
+
+			fv_extract_open_syscall_args(ctx->op, &dfd, &ufilename, &open_flag);
 			if (!kbuf && ufilename) {
 				kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
 				if (kbuf && fv_copy_user_path(ufilename, kbuf, PATH_MAX) != 0) {
@@ -1392,26 +1376,40 @@ static struct file *fv_hook_path_openat_impl(void *nd,
 				long mapped = fv_open_user_post_err(uid, interest, mut_guard,
 								    dfd, kbuf, open_flag, err);
 				kfree(kbuf);
-				return ERR_PTR(mapped);
+				if (mapped != err) {
+					ctx->override_err = (int)mapped;
+					return KSH_ACT_BLOCK;
+				}
+				return KSH_ACT_CONTINUE;
 			}
 		}
 	}
 
 	kfree(kbuf);
-	return f;
+	return KSH_ACT_CONTINUE;
 }
 
-FV_HOOK_NO_TAIL struct file *fv_hook_path_openat(void *nd,
-						 const struct open_flags *op,
-						 unsigned int flags)
+static noinline void fv_vfs_path_openat_cleanup(void *priv)
 {
-	struct file *f;
-
-	fv_inflight_enter();
-	f = fv_hook_path_openat_impl(nd, op, flags);
-	fv_inflight_exit();
-	return f;
+	kfree(priv);
 }
+
+static const struct ksh_vfs_ops fv_vfs_ops = {
+	.name = "fuseveil",
+	.priority = 10,
+	.dir_begin = fv_vfs_dir_begin,
+	.dirent_hide = fv_vfs_dirent_hide,
+	.dir_end = fv_vfs_dir_end,
+	.lookup_pre = fv_vfs_lookup_pre,
+	.lookup_post = fv_vfs_lookup_post,
+	.lookup_cleanup = NULL,
+	.filp_open_pre = fv_vfs_filp_open_pre,
+	.filp_open_post = fv_vfs_filp_open_post,
+	.filp_open_cleanup = NULL,
+	.path_openat_pre = fv_vfs_path_openat_pre,
+	.path_openat_post = fv_vfs_path_openat_post,
+	.path_openat_cleanup = fv_vfs_path_openat_cleanup,
+};
 
 /* =========================================================================
  * Hooks 4-8: Mutation guards (mkdirat, mknodat, unlinkat, rmdir, renameat2)
@@ -1566,7 +1564,7 @@ static int fv_hook_do_mkdirat_impl(int dfd, struct filename *name, umode_t mode)
 			enum fv_match_result res = fv_classify_raw_at(uid, dfd, name->name);
 
 			if (res != FV_MATCH_NONE) {
-				if (fv_slot_consumes_filename[FV_SLOT_DO_MKDIRAT])
+				if (fv_slot_consumes_filename[FV_RAW_DO_MKDIRAT])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
 				return (res == FV_MATCH_EXACT) ? -EACCES : -ENOENT;
@@ -1598,7 +1596,7 @@ static int fv_hook_do_mknodat_impl(int dfd, struct filename *name,
 			enum fv_match_result res = fv_classify_raw_at(uid, dfd, name->name);
 
 			if (res != FV_MATCH_NONE) {
-				if (fv_slot_consumes_filename[FV_SLOT_DO_MKNODAT])
+				if (fv_slot_consumes_filename[FV_RAW_DO_MKNODAT])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
 				return (res == FV_MATCH_EXACT) ? -EPERM : -ENOENT;
@@ -1644,7 +1642,7 @@ static int fv_hook_do_renameat2_impl(int olddfd, struct filename *from,
 		}
 
 		if (block_err) {
-			if (fv_slot_consumes_filename[FV_SLOT_DO_RENAMEAT2]) {
+			if (fv_slot_consumes_filename[FV_RAW_DO_RENAMEAT2]) {
 				fv_call_putname(from);
 				fv_call_putname(to);
 			}
@@ -1677,7 +1675,7 @@ static int fv_hook_do_unlinkat_impl(int dfd, struct filename *name)
 	if (unlikely(interest >= 1 && mut_guard && name && !IS_ERR(name) && name->name)) {
 		if (interest == 2 || fv_str_has_non_ascii(name->name)) {
 			if (fv_classify_raw_at_masked(uid, dfd, name->name) != FV_MATCH_NONE) {
-				if (fv_slot_consumes_filename[FV_SLOT_DO_UNLINKAT])
+				if (fv_slot_consumes_filename[FV_RAW_DO_UNLINKAT])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
 				return -ENOENT;
@@ -1744,7 +1742,7 @@ static int fv_hook_do_rmdir_impl(int dfd, struct filename *name)
 	if (unlikely(interest >= 1 && mut_guard && name && !IS_ERR(name) && name->name)) {
 		if (interest == 2 || fv_str_has_non_ascii(name->name)) {
 			if (fv_classify_raw_at_masked(uid, dfd, name->name) != FV_MATCH_NONE) {
-				if (fv_slot_consumes_filename[FV_SLOT_DO_RMDIR])
+				if (fv_slot_consumes_filename[FV_RAW_DO_RMDIR])
 					fv_call_putname(name);
 				atomic64_inc(&fv_stat_mutation);
 				return -ENOENT;
@@ -1833,7 +1831,11 @@ static noinline unsigned int fv_count_hidden_subdirs(const struct path *dir_path
 		int err;
 
 		nctx.seen = 0;
-		err = fv_orig_iterate_dir(dir_file, &nctx.ctx);
+		/*
+		 * Direct iterate_dir() from fuseveil.ko never matches KShunt's
+		 * getdents*-only caller filter -> zero recursion.
+		 */
+		err = iterate_dir(dir_file, &nctx.ctx);
 		if (err < 0 || nctx.seen == 0 || nctx.ctx.pos == before_pos)
 			break;
 	}

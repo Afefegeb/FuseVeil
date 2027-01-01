@@ -77,9 +77,15 @@ if [ -n "$SRC" ]; then
   for f in "$MODPATH"/ko/*_arm64_fuseveil.ko; do
     [ -e "$f" ] && rm -f "$f"
   done
+  if [ -d "$MODPATH/kshunt" ]; then
+    for f in "$MODPATH"/kshunt/kshunt-*.ko; do
+      [ -e "$f" ] || continue
+      [ "$(basename "$f")" = "kshunt-${KMI}.ko" ] || rm -f "$f"
+    done
+  fi
   ui_print "- Matched KMI: $(uname -r) -> $(basename "$SRC")"
 else
-  for f in "$MODPATH"/ko/*_arm64_fuseveil.ko; do
+  for f in "$MODPATH"/ko/*_arm64_fuseveil.ko "$MODPATH"/kshunt/kshunt-*.ko; do
     [ -e "$f" ] && rm -f "$f"
   done
   ui_print "! No verified matching .ko for $(uname -r) (detected KMI: ${KMI:-unknown})."
@@ -93,3 +99,6 @@ for f in "$MODPATH"/*.sh "$MODPATH"/scripts/*.sh; do
 done
 [ -f "$MODPATH/bin/fvctl" ] && chmod 0755 "$MODPATH/bin/fvctl"
 [ -f "$MODPATH/ko/fuseveil.ko" ] && chmod 0644 "$MODPATH/ko/fuseveil.ko"
+for f in "$MODPATH"/kshunt/*.ko; do
+  [ -e "$f" ] && chmod 0644 "$f"
+done

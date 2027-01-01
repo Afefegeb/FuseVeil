@@ -9,8 +9,12 @@
 #define _FV_CTL_H
 
 #include "kernel.h"
+#include "../core/include/kshunt_abi.h"
 #include "../include/fuseveil_uapi.h"
 #include "fv_policy.h"
+
+static const struct ksh_hub_api *fv_ksh_api;
+static bool fv_iso_acquired;
 
 struct fv_policy_rcu {
 	struct rcu_head rcu;
@@ -310,6 +314,39 @@ static noinline int fv_handle_ctl_from_regs(void)
 		atomic64_set(&fv_stat_mutation, 0);
 		atomic64_set(&fv_stat_unicode_guard, 0);
 		ret = 0;
+		break;
+	case FV_CMD_SET_ISO_SS_TGID:
+		if (!fv_ksh_api) {
+			ret = -ENODEV;
+		} else {
+			ret = ksh_api_iso_set_ss_tgid(fv_ksh_api, msg.arg0);
+		}
+		break;
+	case FV_CMD_SET_ISO_PKG_MAP:
+		if (!fv_ksh_api) {
+			ret = -ENODEV;
+		} else if (msg.data_len == 0) {
+			ret = ksh_api_iso_set_pkg_map(fv_ksh_api, NULL, 0);
+		} else if (!msg.data_ptr ||
+			   (msg.data_len % sizeof(struct ksh_iso_pkg_entry)) != 0 ||
+			   (msg.data_len / sizeof(struct ksh_iso_pkg_entry)) > FV_MAX_ISO_PKG_ENTRIES) {
+			ret = -EINVAL;
+		} else {
+			u32 cnt = msg.data_len / (u32)sizeof(struct ksh_iso_pkg_entry);
+			struct ksh_iso_pkg_entry *kentries = kvmalloc(msg.data_len, GFP_KERNEL);
+
+			if (!kentries) {
+				ret = -ENOMEM;
+			} else if (copy_from_user(kentries,
+						  (const void __user *)(uintptr_t)msg.data_ptr,
+						  msg.data_len)) {
+				kvfree(kentries);
+				ret = -EFAULT;
+			} else {
+				ret = ksh_api_iso_set_pkg_map(fv_ksh_api, kentries, cnt);
+				kvfree(kentries);
+			}
+		}
 		break;
 	default:
 		ret = -EOPNOTSUPP;

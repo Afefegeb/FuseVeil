@@ -49,11 +49,14 @@
 #define FV_CMD_SET_ENABLED       4U
 #define FV_CMD_CLEAR_POLICY      5U
 #define FV_CMD_RESET_STATS       6U
+#define FV_CMD_SET_ISO_SS_TGID   7U
+#define FV_CMD_SET_ISO_PKG_MAP   8U
 
 /* Patching backend identifiers */
 #define FV_BACKEND_NONE          0U
 #define FV_BACKEND_RAW_DIRECT    1U
 #define FV_BACKEND_RAW_VENEER    2U
+#define FV_BACKEND_KSHUNT        3U
 
 /* Active hook bitmask reported in status */
 #define FV_HOOK_ITERATE_DIR      (1U << 0)
@@ -102,6 +105,14 @@
 /* Android multi-user appId range */
 #define FV_AID_USER_OFFSET       100000U
 #define FV_AID_APP_START         10000U
+#define FV_MAX_ISO_PKG_ENTRIES   2048U
+
+/* Binary-identical to struct ksh_iso_pkg_entry in core/include/kshunt_abi.h */
+struct fv_iso_pkg_entry {
+	uint64_t pkg_hash;
+	uint32_t app_id;
+	uint32_t flags;
+};
 
 struct fv_path_entry {
 	uint32_t str_off;   /* byte offset into strtab */

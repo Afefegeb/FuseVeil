@@ -138,7 +138,14 @@ cmd_apply() {
     echo '{"ok":false,"error":"fvctl_missing"}'
     return 1
   fi
-  "$CTL" apply "$COMPILED_FILE"
+  _out="$("$CTL" apply "$COMPILED_FILE")"
+  _rc=$?
+  if [ "$_rc" -eq 0 ]; then
+    _ss_pid="$(pidof system_server 2>/dev/null | awk '{print $1}')"
+    "$CTL" sync-iso "${_ss_pid:-0}" "$PKG_LIST" >/dev/null 2>&1 || true
+  fi
+  printf '%s\n' "$_out"
+  return "$_rc"
 }
 
 cmd_get_config() {

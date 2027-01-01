@@ -131,6 +131,7 @@ static int fv_strcmp(const char *a, const char *b)
 #include "../include/fuseveil_uapi.h"
 #include "../kernel/fv_unicode.h"
 #include "../kernel/fv_policy.h"
+#include "../core/userspace/ksh_hma_pkg.h"
 
 /* =========================================================================
  * ARM64 Linux syscall wrappers (freestanding)
@@ -847,7 +848,9 @@ static int cmd_status(void)
 		return 1;
 	}
 
-	if (st.backend == FV_BACKEND_RAW_VENEER)
+	if (st.backend == FV_BACKEND_KSHUNT)
+		bname = "kshunt";
+	else if (st.backend == FV_BACKEND_RAW_VENEER)
 		bname = "raw-veneer";
 	else if (st.backend == FV_BACKEND_RAW_DIRECT)
 		bname = "raw-direct";
@@ -1042,6 +1045,95 @@ static int cmd_apply(const char *path)
 	out_u64(g_comp.rule_cnt);
 	out_str(",\"entries\":");
 	out_u64(g_comp.entry_cnt);
+	out_str("}\n");
+	out_flush(1);
+	return 0;
+}
+
+static struct fv_iso_pkg_entry g_iso_entries[FV_MAX_ISO_PKG_ENTRIES];
+
+struct fv_iso_collect_ctx {
+	struct fv_iso_pkg_entry *entries;
+	uint32_t max_entries;
+	uint32_t count;
+};
+
+static void fv_iso_pkg_visit(const struct ksh_pkg_info *info, void *user_ctx)
+{
+	struct fv_iso_collect_ctx *c = (struct fv_iso_collect_ctx *)user_ctx;
+	uint32_t i;
+
+	if (c->count >= c->max_entries)
+		return;
+	for (i = 0; i < c->count; i++) {
+		if (c->entries[i].pkg_hash == info->pkg_hash)
+			return;
+	}
+	c->entries[c->count].pkg_hash = info->pkg_hash;
+	c->entries[c->count].app_id = info->app_id;
+	c->entries[c->count].flags = 0U;
+	c->count++;
+}
+
+static int cmd_sync_iso(const char *ss_tgid_str, const char *pkg_list_path)
+{
+	const char *path = (pkg_list_path && pkg_list_path[0]) ?
+		pkg_list_path : "/data/system/packages.list";
+	uint32_t ss_tgid = 0;
+	long fd;
+	size_t total = 0;
+	struct fv_iso_collect_ctx ctx;
+	int err_map = 0;
+	int err_tgid = 0;
+
+	if (ss_tgid_str && ss_tgid_str[0])
+		(void)parse_u32(ss_tgid_str, strlen(ss_tgid_str), &ss_tgid);
+
+	ctx.entries = g_iso_entries;
+	ctx.max_entries = FV_MAX_ISO_PKG_ENTRIES;
+	ctx.count = 0;
+
+	fd = sc4(SYS_openat, AT_FDCWD, (long)path, O_RDONLY, 0);
+	if (fd >= 0) {
+		while (total < sizeof(g_blob_buf)) {
+			long n = sc3(SYS_read, fd, (long)(g_blob_buf + total),
+				     (long)(sizeof(g_blob_buf) - total));
+			if (n == -4)
+				continue;
+			if (n <= 0)
+				break;
+			total += (size_t)n;
+		}
+		sc1(SYS_close, fd);
+		(void)ksh_parse_packages_list_buf((const char *)g_blob_buf, total,
+						  fv_iso_pkg_visit, &ctx);
+	}
+
+	if (ctx.count > 0) {
+		err_map = fv_ctl_invoke(FV_CMD_SET_ISO_PKG_MAP, 0,
+					g_iso_entries,
+					ctx.count * (uint32_t)sizeof(struct fv_iso_pkg_entry),
+					NULL, NULL);
+	}
+	if (ss_tgid > 0) {
+		err_tgid = fv_ctl_invoke(FV_CMD_SET_ISO_SS_TGID, ss_tgid,
+					 NULL, 0, NULL, NULL);
+	}
+
+	if (err_map != 0 || err_tgid != 0) {
+		out_str("{\"ok\":false,\"map_err\":");
+		out_i64(err_map);
+		out_str(",\"tgid_err\":");
+		out_i64(err_tgid);
+		out_str("}\n");
+		out_flush(1);
+		return 1;
+	}
+
+	out_str("{\"ok\":true,\"pkg_map_count\":");
+	out_u64(ctx.count);
+	out_str(",\"ss_tgid\":");
+	out_u64(ss_tgid);
 	out_str("}\n");
 	out_flush(1);
 	return 0;
@@ -1280,7 +1372,7 @@ static int cmd_probe(int argc, char **argv)
 static int fv_main(int argc, char **argv)
 {
 	if (argc < 2) {
-		out_str("fvctl <ping|status|dump|enable|disable|clear|reset-stats|apply <file>|probe ...>\n");
+		out_str("fvctl <ping|status|dump|enable|disable|clear|reset-stats|apply <file>|sync-iso [ss_tgid] [pkg_list]|probe ...>\n");
 		out_flush(1);
 		return 2;
 	}
@@ -1301,6 +1393,8 @@ static int fv_main(int argc, char **argv)
 		return cmd_simple(FV_CMD_RESET_STATS, 0);
 	if (strcmp(argv[1], "apply") == 0 && argc >= 3)
 		return cmd_apply(argv[2]);
+	if (strcmp(argv[1], "sync-iso") == 0)
+		return cmd_sync_iso(argc >= 3 ? argv[2] : NULL, argc >= 4 ? argv[3] : NULL);
 	if (strcmp(argv[1], "probe") == 0)
 		return cmd_probe(argc, argv);
 

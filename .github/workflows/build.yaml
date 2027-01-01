@@ -4,6 +4,7 @@ on:
   push:
     branches: [ main, master ]
     paths:
+      - 'core'
       - 'include/**'
       - 'kernel/**'
       - 'tools/**'
@@ -28,17 +29,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install cross-binutils
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu file
 
-      - name: Run test suite
+      - name: Run FuseVeil test suite
         run: bash tests/run_tests.sh
 
+      - name: Run KShunt core test suite
+        run: bash core/tests/run_tests.sh
+
   build-ko:
-    name: 'Build fuseveil.ko (${{ matrix.kmi }})'
+    name: 'Build kshunt.ko + fuseveil.ko (${{ matrix.kmi }})'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -59,14 +65,31 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-      - name: Build fuseveil.ko for ${{ matrix.kmi }}
+      - name: Build kshunt.ko and fuseveil.ko for ${{ matrix.kmi }}
         run: |
-          cd kernel/
           export KDIR=$KERNEL_SRC
-          make -f Makefile.ddk modules
-          llvm-strip -d fuseveil.ko
-          mv fuseveil.ko ${{ matrix.kmi }}_arm64_fuseveil.ko
+          (
+            cd core/kernel/
+            make -f Makefile.ddk modules
+            llvm-strip -d kshunt.ko
+            llvm-nm kshunt.ko | grep -E " [DRG] ksh_hub_api_v1$"
+            mv kshunt.ko kshunt-${{ matrix.kmi }}.ko
+            ls -lh kshunt-${{ matrix.kmi }}.ko
+          )
+          (
+            cd kernel/
+            make -f Makefile.ddk modules
+            llvm-strip -d fuseveil.ko
+            if llvm-nm fuseveil.ko | grep -qE " U ksh_hub_api_v1$"; then
+              echo "ERROR: fuseveil.ko must not statically link ksh_hub_api_v1"
+              exit 1
+            fi
+            mv fuseveil.ko ${{ matrix.kmi }}_arm64_fuseveil.ko
+            ls -lh ${{ matrix.kmi }}_arm64_fuseveil.ko
+          )
 
       - name: Upload ${{ matrix.kmi }}_arm64_fuseveil.ko
         uses: actions/upload-artifact@v7
@@ -74,6 +97,14 @@ jobs:
           archive: false
           name: "${{ matrix.kmi }}_arm64_fuseveil.ko"
           path: kernel/${{ matrix.kmi }}_arm64_fuseveil.ko
+          if-no-files-found: error
+
+      - name: Upload kshunt-${{ matrix.kmi }}.ko
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          name: "kshunt-${{ matrix.kmi }}.ko"
+          path: core/kernel/kshunt-${{ matrix.kmi }}.ko
           if-no-files-found: error
 
   build-ctl:
@@ -85,6 +116,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Build fvctl
         run: |
@@ -114,12 +147,20 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          submodules: recursive
 
       - name: Download kernel modules
         uses: actions/download-artifact@v8
         with:
           pattern: "*_arm64_fuseveil.ko"
           path: module/ko
+          merge-multiple: true
+
+      - name: Download KShunt hub modules
+        uses: actions/download-artifact@v8
+        with:
+          pattern: "kshunt-*.ko"
+          path: module/kshunt
           merge-multiple: true
 
       - name: Download fvctl
@@ -132,8 +173,10 @@ jobs:
         id: zip
         run: |
           cp LICENSE NOTICE module/
-          mkdir -p module/THIRD_PARTY_LICENSES
+          mkdir -p module/THIRD_PARTY_LICENSES module/kshunt module/scripts
           cp THIRD_PARTY_LICENSES/APACHE-2.0.txt module/THIRD_PARTY_LICENSES/
+          cp core/kshunt.ver module/kshunt/kshunt.ver
+          cp core/scripts/kshunt_boot.sh module/scripts/kshunt_boot.sh
           cd module/
           chmod 0755 bin/fvctl scripts/*.sh *.sh
           VERSION=$(grep '^version=' module.prop | cut -f2 -d=)
