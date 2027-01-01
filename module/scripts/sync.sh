@@ -185,17 +185,21 @@ cmd_list_apps() {
   fi
 }
 
+json_esc() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'
+}
+
 cmd_env_info() {
-  _kern="$(uname -r 2>/dev/null)"
-  _model="$(getprop ro.product.model 2>/dev/null)"
-  _brand="$(getprop ro.product.brand 2>/dev/null)"
-  _rel="$(getprop ro.build.version.release 2>/dev/null)"
-  _sdk="$(getprop ro.build.version.sdk 2>/dev/null)"
-  _bpf="$(getprop ro.fuse.bpf.is_running 2>/dev/null)"
-  _iso="$(getprop persist.sys.vold_app_data_isolation_enabled 2>/dev/null)"
-  _sdf="$(getprop external_storage.sdcardfs.enabled 2>/dev/null)"
-  _ver="$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)"
-  _vc="$(grep '^versionCode=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)"
+  _kern="$(json_esc "$(uname -r 2>/dev/null)")"
+  _model="$(json_esc "$(getprop ro.product.model 2>/dev/null)")"
+  _brand="$(json_esc "$(getprop ro.product.brand 2>/dev/null)")"
+  _rel="$(json_esc "$(getprop ro.build.version.release 2>/dev/null)")"
+  _sdk="$(json_esc "$(getprop ro.build.version.sdk 2>/dev/null)")"
+  _bpf="$(json_esc "$(getprop ro.fuse.bpf.is_running 2>/dev/null)")"
+  _iso="$(json_esc "$(getprop persist.sys.vold_app_data_isolation_enabled 2>/dev/null)")"
+  _sdf="$(json_esc "$(getprop external_storage.sdcardfs.enabled 2>/dev/null)")"
+  _ver="$(json_esc "$(grep '^version=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)")"
+  _vc="$(json_esc "$(grep '^versionCode=' "$MODDIR/module.prop" 2>/dev/null | cut -d= -f2)")"
   printf '{"version":"%s","versionCode":"%s","kernel":"%s","device":"%s %s","android":"Android %s (API %s)","fuse_bpf":"%s","vold_isolation":"%s","sdcardfs":"%s"}\n' \
     "$_ver" "$_vc" "$_kern" "$_brand" "$_model" "$_rel" "$_sdk" \
     "${_bpf:-unknown}" "${_iso:-unknown}" "${_sdf:-unknown}"

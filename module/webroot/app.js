@@ -31,12 +31,14 @@ const HOOK_NAMES = [
   { bit: 1 << 10, name: 'do_sys_open' },
   { bit: 1 << 9, name: 'do_sys_openat2' },
   { bit: 1 << 2, name: 'do_filp_open' },
+  { bit: 1 << 12, name: 'path_openat' },
   { bit: 1 << 3, name: 'do_mkdirat' },
   { bit: 1 << 4, name: 'do_mknodat' },
   { bit: 1 << 5, name: 'do_unlinkat' },
   { bit: 1 << 6, name: 'do_rmdir' },
   { bit: 1 << 7, name: 'do_renameat2' },
   { bit: 1 << 11, name: 'vfs_getattr' },
+  { bit: 1 << 13, name: 'vfs_getattr_nosec' },
 ];
 
 const I18N = {
@@ -359,7 +361,7 @@ function demoExec(cmd) {
         loaded: true,
         proto: 1,
         backend: 'raw-veneer',
-        hook_mask: 0xfff,
+        hook_mask: 0x3fff,
         enabled: state.draft.enabled,
         flags: 121,
         generation: 3,
@@ -980,10 +982,78 @@ function computeDraftVsAppliedDiff() {
   if (Boolean(a.mutation_guard) !== Boolean(d.mutation_guard)) diffs.push('mutation_guard');
   if (a.timing_mask !== undefined && Boolean(a.timing_mask) !== Boolean(d.timing_mask)) diffs.push('timing_mask');
 
-  const normSet = (arr) => [...new Set(arr.map((s) => s.trim().toLowerCase()).filter(Boolean))].sort().join('|');
-  if (normSet(a.global_targets || []) !== normSet(d.global_targets || [])) diffs.push('global_targets');
-  if (normSet(a.root_exemptions || []) !== normSet(d.exempt_root || [])) diffs.push('exempt_root');
-  if (normSet(a.public_exemptions || []) !== normSet(d.exempt_public || [])) diffs.push('exempt_public');
+  const normPath = (s) => String(s || '').trim().replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/').toLowerCase();
+  const normSet = (arr) => [...new Set((arr || []).map(normPath).filter(Boolean))].sort().join('|');
+  if (normSet(a.global_targets) !== normSet(d.global_targets)) diffs.push('global_targets');
+  if (normSet(a.root_exemptions) !== normSet(d.exempt_root)) diffs.push('exempt_root');
+  if (normSet(a.public_exemptions) !== normSet(d.exempt_public)) diffs.push('exempt_public');
+
+  if (state.apps.length > 0) {
+    const pkgToUid = new Map();
+    const blockedUids = new Set();
+    for (const app of state.apps) {
+      if (PROTECTED_STORAGE_PKGS.has(app.pkg)) {
+        blockedUids.add(app.uid);
+      } else if (app.uid >= 10000) {
+        pkgToUid.set(app.pkg, app.uid);
+      }
+    }
+
+    const draftByUid = new Map();
+    const ensureUidRule = (uid) => {
+      if (!draftByUid.has(uid)) {
+        draftByUid.set(uid, { inherit_global: false, targets: new Set() });
+      }
+      return draftByUid.get(uid);
+    };
+
+    for (const raw of d.global_packages || []) {
+      const item = String(raw || '').trim();
+      if (!item) continue;
+      if (/^\d+(:exact)?$/.test(item)) {
+        const uid = Number(item.split(':')[0]);
+        if (uid >= 10000 && !blockedUids.has(uid)) {
+          ensureUidRule(uid).inherit_global = true;
+        }
+      } else if (!PROTECTED_STORAGE_PKGS.has(item) && pkgToUid.has(item)) {
+        const uid = pkgToUid.get(item);
+        if (!blockedUids.has(uid)) ensureUidRule(uid).inherit_global = true;
+      }
+    }
+
+    for (const [pkg, targets] of Object.entries(d.pkg_rules || {})) {
+      if (PROTECTED_STORAGE_PKGS.has(pkg)) continue;
+      let uid = null;
+      if (/^\d+$/.test(pkg)) uid = Number(pkg);
+      else if (pkgToUid.has(pkg)) uid = pkgToUid.get(pkg);
+      if (uid === null || uid < 10000 || blockedUids.has(uid)) continue;
+      const entry = ensureUidRule(uid);
+      for (const tPath of targets || []) {
+        const np = normPath(tPath);
+        if (np) entry.targets.add(np);
+      }
+    }
+
+    const appliedByUid = new Map();
+    for (const r of a.rules || []) {
+      appliedByUid.set(Number(r.uid), {
+        inherit_global: Boolean(r.inherit_global),
+        targets: normSet(r.targets),
+      });
+    }
+
+    let rulesDiffer = draftByUid.size !== appliedByUid.size;
+    if (!rulesDiffer) {
+      for (const [uid, dr] of draftByUid.entries()) {
+        const ar = appliedByUid.get(uid);
+        if (!ar || ar.inherit_global !== dr.inherit_global || ar.targets !== [...dr.targets].sort().join('|')) {
+          rulesDiffer = true;
+          break;
+        }
+      }
+    }
+    if (rulesDiffer) diffs.push('app_rules');
+  }
 
   return {
     hasDiff: diffs.length > 0,
@@ -1109,12 +1179,12 @@ function readGlobalFormIntoDraft() {
   const d = state.draft;
   d.hide_all_root = document.getElementById('optHideAllRoot').checked;
   d.hide_all_public = document.getElementById('optHideAllPublic').checked;
-  /* Zero-side-effect kernel protections stay silently enabled by default */
-  d.unicode_android_guard = true;
-  d.mutation_guard = true;
-  d.casefold_match = true;
-  d.strip_ignorables = true;
-  d.timing_mask = true;
+  /* Preserve advanced flags from config.ini if explicitly customized; default to true */
+  if (d.unicode_android_guard === undefined) d.unicode_android_guard = true;
+  if (d.mutation_guard === undefined) d.mutation_guard = true;
+  if (d.casefold_match === undefined) d.casefold_match = true;
+  if (d.strip_ignorables === undefined) d.strip_ignorables = true;
+  if (d.timing_mask === undefined) d.timing_mask = true;
   d.global_targets = parseLines(document.getElementById('txtGlobalTargets').value);
   d.global_packages = parseLines(document.getElementById('txtGlobalPackages').value)
     .filter((pkg) => !PROTECTED_STORAGE_PKGS.has(pkg));
@@ -1189,7 +1259,15 @@ async function saveAndApplyConfig() {
     let bin = '';
     bytes.forEach((b) => { bin += String.fromCharCode(b); });
     const b64 = btoa(bin);
-    await runCmd(`mkdir -p /data/adb/fuseveil && printf '%s' ${shQuote(b64)} | base64 -d > ${CFG_FILE}`);
+    const tmpFile = `${CFG_FILE}.tmp`;
+    const writeRes = await runCmd(
+      `mkdir -p /data/adb/fuseveil && printf '%s' ${shQuote(b64)} | base64 -d > ${tmpFile} && mv -f ${tmpFile} ${CFG_FILE}`
+    );
+    if (writeRes.errno !== 0) {
+      await runCmd(`rm -f ${tmpFile}`);
+      showToast(`Write failed: ${writeRes.stderr || writeRes.stdout}`);
+      return;
+    }
     const res = await runCmd(`sh ${SYNC_SH} apply`);
     if (res.errno !== 0) {
       showToast(`Apply failed: ${res.stderr || res.stdout}`);
@@ -1237,7 +1315,9 @@ async function refreshAll() {
 }
 
 async function runProbe(op, overrideUid = null) {
-  const uid = overrideUid !== null ? overrideUid : Number(document.getElementById('probeUidManual').value || 0);
+  const rawUid = overrideUid !== null ? overrideUid : document.getElementById('probeUidManual').value;
+  const parsedUid = Number(rawUid);
+  const uid = Number.isFinite(parsedUid) && parsedUid >= 0 ? Math.floor(parsedUid) : 0;
   const p1 = document.getElementById('probePath1').value.trim();
   const p2 = document.getElementById('probePath2').value.trim();
   const cmd =
@@ -1311,9 +1391,7 @@ function bindEvents() {
   document.getElementById('refreshBtn').addEventListener('click', refreshAll);
 
   document.getElementById('masterEnableToggle').addEventListener('change', async (e) => {
-    const en = e.target.checked;
-    state.draft.enabled = en;
-    await runCmd(`${FVCTL} ${en ? 'enable' : 'disable'}`);
+    state.draft.enabled = e.target.checked;
     await saveAndApplyConfig();
   });
 

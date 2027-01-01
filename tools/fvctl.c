@@ -980,9 +980,41 @@ static int cmd_apply(const char *path)
 	while (total < sizeof(g_file_buf)) {
 		long n = sc3(SYS_read, fd, (long)(g_file_buf + total),
 			     (long)(sizeof(g_file_buf) - total));
-		if (n <= 0)
+		if (n == -4) /* -EINTR */
+			continue;
+		if (n < 0) {
+			sc1(SYS_close, fd);
+			out_str("{\"ok\":false,\"error\":\"read_failed\",\"code\":");
+			out_i64(n);
+			out_str("}\n");
+			out_flush(1);
+			return 1;
+		}
+		if (n == 0)
 			break;
 		total += (size_t)n;
+	}
+	if (total == sizeof(g_file_buf)) {
+		char extra_byte = 0;
+		long extra;
+
+		do {
+			extra = sc3(SYS_read, fd, (long)&extra_byte, 1);
+		} while (extra == -4);
+		if (extra > 0) {
+			sc1(SYS_close, fd);
+			out_str("{\"ok\":false,\"error\":\"file_too_large\",\"code\":-28}\n");
+			out_flush(1);
+			return 1;
+		}
+		if (extra < 0) {
+			sc1(SYS_close, fd);
+			out_str("{\"ok\":false,\"error\":\"read_failed\",\"code\":");
+			out_i64(extra);
+			out_str("}\n");
+			out_flush(1);
+			return 1;
+		}
 	}
 	sc1(SYS_close, fd);
 
@@ -1059,10 +1091,10 @@ static int cmd_probe(int argc, char **argv)
 		p2 = argv[5];
 
 	if (uid != 0) {
-		/* Include Android sdcard_rw (1015) / everybody (9997) / ext_data_rw (1078) so
-		 * standard FUSE read probes reflect real app permissions rather than missing gid */
-		uint32_t groups[3] = { uid, 1015U, 9997U };
-		(void)sc2(SYS_setgroups, 3, (long)groups);
+		/* Include Android sdcard_rw (1015) / everybody (9997) / ext_data_rw (1078) /
+		 * ext_obb_rw (1079) so standard FUSE read probes reflect real app permissions */
+		uint32_t groups[5] = { uid, 1015U, 9997U, 1078U, 1079U };
+		(void)sc2(SYS_setgroups, 5, (long)groups);
 		if (sc3(SYS_setresgid, uid, uid, uid) < 0 ||
 		    sc3(SYS_setresuid, uid, uid, uid) < 0) {
 			out_str("error: failed to drop uid/gid\n");

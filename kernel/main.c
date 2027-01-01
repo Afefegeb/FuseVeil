@@ -661,6 +661,10 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 		       strstarts(sym, "__arm64_sys_creat") ||
 		       strstarts(sym, "__arm64_compat_sys_open") ||
 		       strstarts(sym, "__arm64_compat_sys_creat") ||
+		       strstarts(sym, "__do_sys_open") ||
+		       strstarts(sym, "__se_sys_open") ||
+		       strstarts(sym, "__do_sys_creat") ||
+		       strstarts(sym, "__se_sys_creat") ||
 		       strstarts(sym, "do_open_execat") ||
 		       strstarts(sym, "io_openat");
 
@@ -1198,4 +1202,4 @@ MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("FuseVeil Contributors");
 MODULE_DESCRIPTION("Kernel VFS/FUSE storage visibility policy engine");
-MODULE_VERSION("0.1.3");
+MODULE_VERSION("0.1.8");
