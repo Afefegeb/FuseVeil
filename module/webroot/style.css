@@ -63,41 +63,34 @@ html, body {
 
 .topbar-inner {
   max-width: 720px;
-  height: 60px;
+  height: 58px;
   margin: 0 auto;
-  padding: 0 16px;
+  padding: 0 12px 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 
 .brand-text {
   min-width: 0;
+  flex: 1;
 }
 
 .brand-text h1 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: opacity 0.18s var(--ease-emphasized);
-}
-
-.brand-sub {
-  display: block;
-  font-size: 12px;
-  color: var(--color-on-surface-variant);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -106,7 +99,7 @@ html, body {
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
@@ -115,17 +108,19 @@ html, body {
   height: 40px;
   border: none;
   border-radius: 50%;
-  background-color: var(--bg-card);
-  color: var(--color-on-surface);
+  background-color: transparent;
+  color: var(--color-on-surface-variant);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: transform 0.15s var(--ease-emphasized), background-color 0.2s ease;
+  transition: transform 0.14s var(--ease-emphasized), background-color 0.18s ease, color 0.18s ease;
 }
 
 .icon-btn:active {
-  transform: scale(0.92);
+  transform: scale(0.9);
+  background-color: var(--color-surface-container-highest);
+  color: var(--color-on-surface);
 }
 
 .icon-btn.spinning svg {
@@ -232,33 +227,67 @@ html, body {
   background-color: transparent;
   display: flex;
   flex-direction: column;
-  gap: var(--list-gap);
-  border-radius: var(--radius-card);
-  overflow: clip;
+  gap: 2px;
+  border-radius: 0;
+  overflow: visible;
   min-width: 0;
 }
 
 html[data-ui-style="miuix"] .segmented-card {
   background-color: var(--bg-card);
+  border-radius: var(--radius-card);
+  gap: 0;
+  overflow: clip;
 }
 
 .list-item, .toggle-item {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   padding: 14px 16px;
+  min-height: 60px;
+  min-width: 0;
   background-color: var(--bg-card);
-  transition: border-radius 0.25s var(--ease-emphasized), background-color 0.18s ease, transform 0.14s var(--ease-emphasized);
+  transition: border-radius 0.22s var(--ease-emphasized), background-color 0.18s ease, transform 0.14s var(--ease-emphasized);
 }
 
 html[data-ui-style="material"] .segmented-card > .list-item,
 html[data-ui-style="material"] .segmented-card > .toggle-item {
-  border-radius: var(--radius-tile-inner);
+  border-radius: 4px;
+}
+
+html[data-ui-style="material"] .segmented-card > :first-child {
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+}
+
+html[data-ui-style="material"] .segmented-card > :last-child {
+  border-bottom-left-radius: 18px;
+  border-bottom-right-radius: 18px;
+}
+
+html[data-ui-style="material"] .segmented-card > :only-child {
+  border-radius: 18px;
 }
 
 html[data-ui-style="material"] .segmented-card > .clickable:active {
-  border-radius: 18px;
-  transform: scale(0.992);
+  border-radius: 12px;
+  transform: scale(0.985);
+}
+
+.section-group-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-primary);
+  padding: 6px 12px 0;
+  margin-bottom: -4px;
+}
+
+.about-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 html[data-ui-style="miuix"] .segmented-card > .list-item + .list-item,

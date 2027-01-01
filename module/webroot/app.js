@@ -75,9 +75,9 @@ const I18N = {
     loading_apps: '正在加载应用列表...',
     global_draft_banner: '编辑完成后点击右上角「保存并应用」，规则将原子写入 fuseveil.ko 并立即生效（无需重启）。',
     field_hide_all_root: '隐藏主存储所有一级目录',
-    field_hide_all_root_desc: '压力测试模式：仅保留下方豁免项，其余 /storage/emulated/0 一级条目全部隐藏',
+    field_hide_all_root_desc: '仅对已勾选「继承全局规则」的应用生效：除豁免项外隐藏 /storage/emulated/0 下所有一级条目，未配置应用不受影响',
     field_hide_all_public: '隐藏外置存储所有一级目录',
-    field_hide_all_public_desc: '对 /storage/XXXX-XXXX 公用卷启用全隐藏模式（仅保留下方外置卷豁免项）',
+    field_hide_all_public_desc: '仅对已勾选「继承全局规则」的应用生效：除豁免项外隐藏 /storage/XXXX-XXXX 公用卷一级条目',
     field_unicode_guard: 'Android/data & obb Unicode 防护',
     field_unicode_guard_desc: '拦截在 Android/data、Android/obb 路径中插入零宽/可忽略码点（如 ZWJ/ZWSP）的绕过探测',
     field_mutation_guard: '变更侧信道防护 (mkdir/create/rename)',
@@ -108,6 +108,8 @@ const I18N = {
     section_utilities: '辅助工具',
     section_probe_output: '探测输出',
     probe_output_empty: '点击上方任意探测按钮以执行真实内核系统调用测试。',
+    settings_group_appearance: '外观与语言',
+    settings_group_runtime: '内核运行时',
     settings_ui_style: '界面风格',
     settings_ui_style_desc: '在 Material 3 (Monet 动态取色) 与 Miuix 之间切换',
     settings_theme: '颜色主题',
@@ -117,10 +119,17 @@ const I18N = {
     theme_dark: '深色',
     settings_lang: '语言 / Language',
     settings_reset_stats: '清零内核拦截计数',
-    settings_reset_stats_desc: '重置 Lookup / Open / Readdir / Mutation / Unicode Guard 计数器',
+    settings_reset_stats_desc: '重置 Lookup / Open / Readdir / Mutation / Unicode 计数器',
     settings_clear_policy: '清空当前内核策略',
     settings_clear_policy_desc: '仅清空内存中的规则（不删除磁盘配置文件），重新应用即可恢复',
     settings_about: '关于与开源许可',
+    about_tagline: '面向 Android 12+ GKI 的内核级 VFS/FUSE 存储可见性引擎',
+    license_kernel_title: '内核模块 (kernel/fuseveil.ko)',
+    license_kernel_desc: '基于 GNU General Public License v2.0 only 开源发布',
+    license_userspace_title: '控制工具与 WebUI',
+    license_userspace_desc: 'freestanding fvctl 与内置 WebUI，遵循 Apache License 2.0',
+    credit_fusehide_desc: '四页交互结构、配置规则模型与探测工作流参考与改编（Copyright © 2026 XiaoTong6666）',
+    credit_webui_desc: 'KernelSU WebUI 桥接、Monet 取色、安全区、返回历史栈与动效参考自 ksu-webui-demo 与 Rouyashiki/YukiZygisk',
     modal_applied_title: '已应用内核快照 & 差异对比',
     nav_home: '首页',
     nav_config: '配置',
@@ -167,9 +176,9 @@ const I18N = {
     loading_apps: 'Loading installed packages...',
     global_draft_banner: 'Tap "Save & Apply" to compile and atomically swap rules into fuseveil.ko with zero reboot.',
     field_hide_all_root: 'Hide All Primary Root Entries',
-    field_hide_all_root_desc: 'Hide all 1st-level entries under /storage/emulated/0 except exemptions',
+    field_hide_all_root_desc: 'Applies only to apps inheriting global rules: hides all 1st-level entries under /storage/emulated/0 except exemptions (unconfigured apps are unaffected)',
     field_hide_all_public: 'Hide All Public Volume Root Entries',
-    field_hide_all_public_desc: 'Hide all 1st-level entries under /storage/XXXX-XXXX except public exemptions',
+    field_hide_all_public_desc: 'Applies only to apps inheriting global rules: hides all 1st-level entries under /storage/XXXX-XXXX except public exemptions',
     field_unicode_guard: 'Android/data & obb Unicode Guard',
     field_unicode_guard_desc: 'Block Default_Ignorable (ZWJ/ZWSP) spoofing inside Android/data and Android/obb paths',
     field_mutation_guard: 'Mutation Side-Channel Guard',
@@ -200,6 +209,8 @@ const I18N = {
     section_utilities: 'Utilities',
     section_probe_output: 'Probe Output',
     probe_output_empty: 'Tap any probe button above to execute a real kernel syscall test.',
+    settings_group_appearance: 'Appearance & Language',
+    settings_group_runtime: 'Kernel Runtime',
     settings_ui_style: 'UI Style',
     settings_ui_style_desc: 'Switch between Material 3 (Monet dynamic colors) and Miuix',
     settings_theme: 'Theme',
@@ -213,6 +224,13 @@ const I18N = {
     settings_clear_policy: 'Clear Active Kernel Policy',
     settings_clear_policy_desc: 'Clears in-memory kernel policy without deleting saved config.ini',
     settings_about: 'About & Open-Source Licenses',
+    about_tagline: 'Kernel-level VFS/FUSE storage visibility engine for Android 12+ GKI',
+    license_kernel_title: 'Kernel Module (kernel/fuseveil.ko)',
+    license_kernel_desc: 'Licensed under GNU General Public License v2.0 only',
+    license_userspace_title: 'CLI Tool & Built-in WebUI',
+    license_userspace_desc: 'Freestanding fvctl and WebUI licensed under Apache License 2.0',
+    credit_fusehide_desc: 'Four-tab workflow, hide policy model, and probe flow adapted from XiaoTong6666/FuseHide (Copyright © 2026 XiaoTong6666)',
+    credit_webui_desc: 'KernelSU WebUI bridge, Monet theming, insets, history navigation, and motion inspired by ksu-webui-demo and Rouyashiki/YukiZygisk',
     modal_applied_title: 'Applied Kernel Snapshot & Diff',
     nav_home: 'Home',
     nav_config: 'Config',
@@ -692,17 +710,26 @@ function navigateTab(tab) {
   if (state.activeTab === tab && !state.subpage) return;
   saveCurrentScroll();
 
+  if (tab === 'home') {
+    if (history.state?.fvNav && (history.state.fvTab !== 'home' || history.state.fvSub)) {
+      // Do NOT pre-mutate state before history.back(); let popstate drive the transition cleanly.
+      history.back();
+      return;
+    }
+    state.activeTab = 'home';
+    state.subpage = null;
+    state.detailPkg = null;
+    replaceNavHistory(buildNavState('home'));
+    showPage('tab', { restoreScroll: true });
+    return;
+  }
+
   const wasHome = state.activeTab === 'home' && !state.subpage;
   state.activeTab = tab;
   state.subpage = null;
   state.detailPkg = null;
 
-  if (tab === 'home') {
-    if (history.state?.fvNav && (history.state.fvTab !== 'home' || history.state.fvSub)) {
-      history.back();
-      return;
-    }
-  } else if (wasHome) {
+  if (wasHome) {
     pushNavHistory(buildNavState(tab));
   } else {
     replaceNavHistory(buildNavState(tab));
@@ -741,14 +768,15 @@ function handlePopState(ev) {
     showDiffModalElement();
   }
 
-  // 2. Handle subpage / tab transitions
+  // 2. Reconcile against BOTH state and active DOM page so view can never drift out of sync
   const prevSub = state.subpage;
-  const prevTab = state.activeTab;
   const nextTab = s.fvTab || 'home';
   const nextSub = s.fvSub || null;
   const nextPkg = s.fvPkg || null;
+  const wantId = nextSub ? `page-${nextSub}` : `page-${nextTab}`;
+  const activeDomId = document.querySelector('.page.active')?.id || '';
 
-  if (prevSub !== nextSub || prevTab !== nextTab || state.detailPkg !== nextPkg) {
+  if (prevSub !== nextSub || state.activeTab !== nextTab || state.detailPkg !== nextPkg || activeDomId !== wantId) {
     if (!prevSub && nextSub) saveCurrentScroll();
     state.activeTab = nextTab;
     state.subpage = nextSub;
@@ -766,35 +794,46 @@ function showPage(transition = 'tab', { restoreScroll = false } = {}) {
 
   const backBtn = document.getElementById('backBtn');
   const saveBtn = document.getElementById('saveSubpageBtn');
+  const refreshBtn = document.getElementById('refreshBtn');
+  const globalCfgBtn = document.getElementById('topGlobalConfigBtn');
   const nav = document.getElementById('bottomNav');
   const topTitle = document.getElementById('topTitle');
-  const topSub = document.getElementById('topSubtitle');
 
   let targetEl = null;
   if (state.subpage === 'global-config') {
     targetEl = document.getElementById('page-global-config');
     backBtn.classList.remove('hidden');
     saveBtn.classList.remove('hidden');
+    refreshBtn.classList.add('hidden');
+    globalCfgBtn.classList.add('hidden');
     nav.classList.add('nav-hidden');
     topTitle.textContent = t('global_hide_config_title');
-    topSub.classList.add('hidden');
     populateGlobalForm();
   } else if (state.subpage === 'app-detail' && state.detailPkg) {
     targetEl = document.getElementById('page-app-detail');
     backBtn.classList.remove('hidden');
     saveBtn.classList.remove('hidden');
+    refreshBtn.classList.add('hidden');
+    globalCfgBtn.classList.add('hidden');
     nav.classList.add('nav-hidden');
     const app = state.apps.find((a) => a.pkg === state.detailPkg);
     topTitle.textContent = app ? app.label : state.detailPkg;
-    topSub.classList.add('hidden');
     populateAppDetailForm(state.detailPkg);
   } else {
     targetEl = document.getElementById(`page-${state.activeTab}`);
     backBtn.classList.add('hidden');
     saveBtn.classList.add('hidden');
+    refreshBtn.classList.toggle('hidden', state.activeTab !== 'home');
+    globalCfgBtn.classList.toggle('hidden', state.activeTab !== 'config');
     nav.classList.remove('nav-hidden');
-    topTitle.textContent = 'FuseVeil';
-    topSub.classList.remove('hidden');
+
+    const titleMap = {
+      home: 'FuseVeil',
+      config: t('nav_config'),
+      probe: t('nav_probe'),
+      settings: t('nav_settings'),
+    };
+    topTitle.textContent = titleMap[state.activeTab] || 'FuseVeil';
 
     document.querySelectorAll('.nav-item').forEach((btn) => {
       const on = btn.dataset.tab === state.activeTab;
@@ -911,6 +950,8 @@ function renderHome() {
   }
 
   if (env) {
+    const verTag = document.getElementById('aboutVersionTag');
+    if (verTag && env.version) verTag.textContent = env.version;
     document.getElementById('infoKernel').textContent = env.kernel || '--';
     document.getElementById('infoDevice').textContent = env.device || '--';
     document.getElementById('infoAndroid').textContent = env.android || '--';
@@ -1000,10 +1041,6 @@ function escapeHtml(s) {
 
 function renderConfigList() {
   const d = state.draft;
-  document.getElementById('globalSummarySub').textContent =
-    `${d.global_targets.length} targets · ${d.global_packages.length} packages` +
-    (d.hide_all_root ? ' · HideAllRoot' : '');
-
   const container = document.getElementById('appListContainer');
   const q = state.appQuery.toLowerCase();
   const list = state.apps.filter((app) => {
@@ -1075,11 +1112,6 @@ function populateGlobalForm() {
   const d = state.draft;
   document.getElementById('optHideAllRoot').checked = d.hide_all_root;
   document.getElementById('optHideAllPublic').checked = d.hide_all_public;
-  document.getElementById('optUnicodeGuard').checked = d.unicode_android_guard;
-  document.getElementById('optMutationGuard').checked = d.mutation_guard;
-  document.getElementById('optCasefold').checked = d.casefold_match;
-  document.getElementById('optStripIgn').checked = d.strip_ignorables;
-  document.getElementById('optTimingMask').checked = d.timing_mask;
   document.getElementById('txtGlobalTargets').value = d.global_targets.join('\n');
   document.getElementById('txtGlobalPackages').value = d.global_packages.join('\n');
   document.getElementById('txtExemptRoot').value = d.exempt_root.join('\n');
@@ -1090,11 +1122,12 @@ function readGlobalFormIntoDraft() {
   const d = state.draft;
   d.hide_all_root = document.getElementById('optHideAllRoot').checked;
   d.hide_all_public = document.getElementById('optHideAllPublic').checked;
-  d.unicode_android_guard = document.getElementById('optUnicodeGuard').checked;
-  d.mutation_guard = document.getElementById('optMutationGuard').checked;
-  d.casefold_match = document.getElementById('optCasefold').checked;
-  d.strip_ignorables = document.getElementById('optStripIgn').checked;
-  d.timing_mask = document.getElementById('optTimingMask').checked;
+  /* Zero-side-effect kernel protections stay silently enabled by default */
+  d.unicode_android_guard = true;
+  d.mutation_guard = true;
+  d.casefold_match = true;
+  d.strip_ignorables = true;
+  d.timing_mask = true;
   d.global_targets = parseLines(document.getElementById('txtGlobalTargets').value);
   d.global_packages = parseLines(document.getElementById('txtGlobalPackages').value)
     .filter((pkg) => !PROTECTED_STORAGE_PKGS.has(pkg));
@@ -1304,7 +1337,7 @@ function bindEvents() {
     await refreshAll();
   });
 
-  document.getElementById('btnOpenGlobalConfig').addEventListener('click', () => {
+  document.getElementById('topGlobalConfigBtn').addEventListener('click', () => {
     openSubpage('global-config');
   });
 
@@ -1406,6 +1439,7 @@ function bindEvents() {
       state.lang = b.dataset.lang;
       localStorage.setItem('fv_lang', state.lang);
       applyPreferences();
+      showPage('tab', { restoreScroll: true });
       renderHome();
     });
   });
