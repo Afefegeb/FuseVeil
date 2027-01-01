@@ -41,30 +41,29 @@ const HOOK_NAMES = [
 
 const I18N = {
   zh: {
-    subtitle: '内核级 FUSE 存储可见性引擎',
-    demo_banner: '当前处于浏览器预览模式（未检测到 KernelSU/APatch WebUI 接口），使用模拟数据展示界面。',
+    demo_banner: '当前为浏览器预览模式，以下展示为模拟数据。',
     state_checking: '检测中...',
-    home_working: '内核引擎运行中',
-    home_disabled: '已暂停拦截',
-    home_not_loaded: '内核模块未加载',
-    home_kernel_engine: '内核引擎',
-    home_config_sync: '配置同步与内核快照',
-    home_hit_stats: '实时内核拦截统计',
+    home_working: '运行中',
+    home_disabled: '已暂停',
+    home_not_loaded: '未运行',
+    home_kernel_engine: '模块状态',
+    home_config_sync: '配置状态',
+    home_hit_stats: '拦截统计',
     home_kernel_version: '内核版本',
     home_device_model: '设备型号',
     home_system: '系统版本',
-    home_capabilities: '内核挂钩与存储环境',
+    home_capabilities: '运行环境',
     btn_apply_now: '立即应用',
-    btn_reload_ko: '重载内核模块',
+    btn_reload_ko: '重新加载',
     btn_save_apply: '保存并应用',
     btn_restore_defaults: '恢复默认配置',
-    btn_refresh_applied: '刷新内核快照',
-    btn_compare_root: '对比 Root/UID',
+    btn_refresh_applied: '刷新',
+    btn_compare_root: '对比 Root/应用',
     btn_reset_path: '重置路径',
     btn_clear_output: '清空输出',
     btn_copy_output: '复制输出',
-    sync_ok: '已同步',
-    sync_diff: '待应用',
+    sync_ok: '已生效',
+    sync_diff: '有未应用更改',
     sync_unavail: '未连接',
     global_hide_config_title: '全局隐藏配置',
     search_apps_ph: '搜索应用名、包名或 UID...',
@@ -73,99 +72,88 @@ const I18N = {
     filter_user: '用户应用',
     filter_system: '系统应用',
     loading_apps: '正在加载应用列表...',
-    global_draft_banner: '编辑完成后点击右上角「保存并应用」，规则将原子写入 fuseveil.ko 并立即生效（无需重启）。',
-    field_hide_all_root: '隐藏主存储所有一级目录',
+    global_draft_banner: '修改完成后点击右上角「保存并应用」，更改立即生效，无需重启。',
+    field_hide_all_root: '隐藏主存储全部一级目录',
     field_hide_all_root_desc: '仅对已勾选「继承全局规则」的应用生效：除豁免项外隐藏 /storage/emulated/0 下所有一级条目，未配置应用不受影响',
-    field_hide_all_public: '隐藏外置存储所有一级目录',
+    field_hide_all_public: '隐藏外置存储全部一级目录',
     field_hide_all_public_desc: '仅对已勾选「继承全局规则」的应用生效：除豁免项外隐藏 /storage/XXXX-XXXX 公用卷一级条目',
-    field_unicode_guard: 'Android/data & obb Unicode 防护',
-    field_unicode_guard_desc: '拦截在 Android/data、Android/obb 路径中插入零宽/可忽略码点（如 ZWJ/ZWSP）的绕过探测',
-    field_mutation_guard: '变更侧信道防护 (mkdir/create/rename)',
-    field_mutation_guard_desc: '阻止通过 mkdir/mknod/O_CREAT 探测 EEXIST 或误删/覆盖隐藏目录',
-    field_casefold: '大小写不敏感匹配 (Casefold)',
-    field_casefold_desc: '对齐 Android FUSE/ext4/f2fs 大小写折叠行为（推荐开启）',
-    field_strip_ign: '匹配前剥离 Unicode 可忽略字符',
-    field_strip_ign_desc: '对齐内核 Unicode 12.1 Default_Ignorable_Code_Point 规范化规则',
-    field_timing_mask: 'FUSE 耗时对齐（防反向耗时侧信道）',
-    field_timing_mask_desc: '拦截隐藏路径返回 ENOENT 前，对同卷确定性随机假名发起一次只读查询以对齐真实 FUSE 延迟',
     field_global_targets: '全局隐藏目标（每行一项）',
     field_global_targets_help: '支持一级名称（如 su、MT2）及嵌套相对路径（如 Download/private），父目录保持可见。',
     field_global_packages: '继承全局规则的应用包名（每行一项）',
-    field_global_packages_help: '这些应用的 UID 将自动应用上方的全局隐藏目标与全隐藏设置。',
+    field_global_packages_help: '这些应用会自动生效上方的全局隐藏目标与全隐藏设置。',
     field_exempt_root: '主存储全隐藏可见豁免项',
     field_exempt_public: '外置存储全隐藏可见豁免项',
     app_inherit_global: '继承全局隐藏规则',
     app_inherit_global_desc: '开启后该应用同时生效全局隐藏目标与全局全隐藏策略',
     app_specific_targets: '应用专属隐藏目标（每行一项）',
     app_specific_targets_help: '仅对该应用生效的一级目录或嵌套相对路径（例如 MT2、xinhao、Download/private）。留空则不设专属规则。',
-    probe_target_section: '探测身份与目标路径',
-    probe_uid_label: '模拟调用者 UID（内核真实视图验证）',
-    probe_uid_help: 'fvctl 将切换到目标 UID 执行真实 Linux 系统调用，直接验证该 App 看到的内核视图（无需安装测试 APK）。',
+    probe_target_section: '测试目标',
+    probe_uid_label: '模拟应用身份 (UID)',
+    probe_uid_help: '以选定应用的身份直接测试路径是否可见，无需安装额外测试软件。',
     label_primary_path: '主路径',
     label_secondary_path: '第二路径（用于 Rename / Move）',
-    section_common_probes: '常用探测',
-    section_mutation_probes: '变更探测（侧信道验证）',
-    section_utilities: '辅助工具',
-    section_probe_output: '探测输出',
-    probe_output_empty: '点击上方任意探测按钮以执行真实内核系统调用测试。',
+    section_common_probes: '常用测试',
+    section_mutation_probes: '写入与修改测试',
+    section_utilities: '快捷操作',
+    section_probe_output: '测试结果',
+    probe_output_empty: '点击上方按钮开始测试。',
     settings_group_appearance: '外观与语言',
-    settings_group_runtime: '内核运行时',
+    settings_group_runtime: '运行与数据',
     settings_ui_style: '界面风格',
-    settings_ui_style_desc: '在 Material 3 (Monet 动态取色) 与 Miuix 之间切换',
+    settings_ui_style_desc: '在 Material 3 与 Miuix 之间切换',
     settings_theme: '颜色主题',
     settings_theme_desc: '跟随系统、浅色或深色',
     theme_system: '自动',
     theme_light: '浅色',
     theme_dark: '深色',
     settings_lang: '语言 / Language',
-    settings_reset_stats: '清零内核拦截计数',
-    settings_reset_stats_desc: '重置 Lookup / Open / Readdir / Mutation / Unicode 计数器',
-    settings_clear_policy: '清空当前内核策略',
-    settings_clear_policy_desc: '仅清空内存中的规则（不删除磁盘配置文件），重新应用即可恢复',
+    settings_reset_stats: '清零拦截统计',
+    settings_reset_stats_desc: '将首页显示的拦截统计计数归零',
+    settings_clear_policy: '清空当前生效规则',
+    settings_clear_policy_desc: '暂停所有已生效规则（不删除配置文件），点击「立即应用」即可恢复',
     settings_about: '关于与开源许可',
-    about_tagline: '面向 Android 12+ GKI 的内核级 VFS/FUSE 存储可见性引擎',
-    license_kernel_title: '内核模块 (kernel/fuseveil.ko)',
-    license_kernel_desc: '基于 GNU General Public License v2.0 only 开源发布',
-    license_userspace_title: '控制工具与 WebUI',
-    license_userspace_desc: 'freestanding fvctl 与内置 WebUI，遵循 Apache License 2.0',
-    credit_fusehide_desc: '四页交互结构、配置规则模型与探测工作流参考与改编（Copyright © 2026 XiaoTong6666）',
-    credit_webui_desc: 'KernelSU WebUI 桥接、Monet 取色、安全区、返回历史栈与动效参考自 ksu-webui-demo 与 Rouyashiki/YukiZygisk',
-    modal_applied_title: '已应用内核快照 & 差异对比',
+    about_tagline: 'Android 共享存储目录隐藏模块',
+    license_kernel_title: '核心模块',
+    license_kernel_desc: '遵循 GNU General Public License v2.0 only 开源协议',
+    license_userspace_title: '管理界面与工具',
+    license_userspace_desc: '遵循 Apache License 2.0 开源协议',
+    credit_fusehide_desc: '界面布局、规则模型与测试页设计参考并改编（Copyright © 2026 XiaoTong6666）',
+    credit_webui_desc: 'WebUI 桥接、动态取色、安全区与导航动效参考自 ksu-webui-demo 与 Rouyashiki/YukiZygisk',
+    modal_applied_title: '当前生效配置',
     nav_home: '首页',
     nav_config: '配置',
     nav_probe: '探测',
     nav_settings: '设置',
-    toast_applied: '规则已原子应用到内核',
-    toast_reloaded: '内核模块已重载',
+    toast_applied: '已保存并生效',
+    toast_reloaded: '已重新加载',
     toast_copied: '已复制到剪贴板',
-    toast_cleared: '已清空内核内存策略',
-    toast_stats_reset: '拦截计数已清零',
+    toast_cleared: '已清空当前生效规则',
+    toast_stats_reset: '统计已清零',
   },
   en: {
-    subtitle: 'Kernel-level FUSE Storage Visibility Engine',
-    demo_banner: 'Browser preview mode (KernelSU/APatch WebUI bridge not detected). Showing simulated state.',
+    demo_banner: 'Browser preview mode showing simulated data.',
     state_checking: 'Checking...',
-    home_working: 'Kernel Engine Active',
-    home_disabled: 'Filtering Paused',
-    home_not_loaded: 'Kernel Module Not Loaded',
-    home_kernel_engine: 'Kernel Engine',
-    home_config_sync: 'Config Sync & Kernel Snapshot',
-    home_hit_stats: 'Live Interception Counters',
+    home_working: 'Active',
+    home_disabled: 'Paused',
+    home_not_loaded: 'Not Running',
+    home_kernel_engine: 'Module Status',
+    home_config_sync: 'Configuration Status',
+    home_hit_stats: 'Activity',
     home_kernel_version: 'Kernel',
     home_device_model: 'Device',
     home_system: 'System',
-    home_capabilities: 'Hook Coverage & Storage Environment',
+    home_capabilities: 'Environment',
     btn_apply_now: 'Apply Now',
-    btn_reload_ko: 'Reload Module',
+    btn_reload_ko: 'Reload',
     btn_save_apply: 'Save & Apply',
     btn_restore_defaults: 'Restore Defaults',
-    btn_refresh_applied: 'Refresh Snapshot',
-    btn_compare_root: 'Root vs UID',
+    btn_refresh_applied: 'Refresh',
+    btn_compare_root: 'Root vs App',
     btn_reset_path: 'Reset Path',
     btn_clear_output: 'Clear',
     btn_copy_output: 'Copy',
-    sync_ok: 'Synced',
-    sync_diff: 'Needs Apply',
+    sync_ok: 'Applied',
+    sync_diff: 'Unsaved Changes',
     sync_unavail: 'Offline',
     global_hide_config_title: 'Global Hide Configuration',
     search_apps_ph: 'Search app name, package or UID...',
@@ -174,73 +162,63 @@ const I18N = {
     filter_user: 'User Apps',
     filter_system: 'System',
     loading_apps: 'Loading installed packages...',
-    global_draft_banner: 'Tap "Save & Apply" to compile and atomically swap rules into fuseveil.ko with zero reboot.',
+    global_draft_banner: 'Tap "Save & Apply" to apply changes immediately without rebooting.',
     field_hide_all_root: 'Hide All Primary Root Entries',
     field_hide_all_root_desc: 'Applies only to apps inheriting global rules: hides all 1st-level entries under /storage/emulated/0 except exemptions (unconfigured apps are unaffected)',
     field_hide_all_public: 'Hide All Public Volume Root Entries',
     field_hide_all_public_desc: 'Applies only to apps inheriting global rules: hides all 1st-level entries under /storage/XXXX-XXXX except public exemptions',
-    field_unicode_guard: 'Android/data & obb Unicode Guard',
-    field_unicode_guard_desc: 'Block Default_Ignorable (ZWJ/ZWSP) spoofing inside Android/data and Android/obb paths',
-    field_mutation_guard: 'Mutation Side-Channel Guard',
-    field_mutation_guard_desc: 'Prevent EEXIST/EISDIR leaks and accidental deletion via mkdir/mknod/O_CREAT/rename',
-    field_casefold: 'ASCII Case-Insensitive Match',
-    field_casefold_desc: 'Match Android FUSE/ext4/f2fs casefold behavior (recommended)',
-    field_strip_ign: 'Strip Unicode Ignorables Before Match',
-    field_strip_ign_desc: 'Canonicalize paths using Unicode 12.1 Default_Ignorable_Code_Point rules',
-    field_timing_mask: 'FUSE Timing Mask (Shadow Lookup)',
-    field_timing_mask_desc: 'Perform a read-only shadow lookup on a per-boot deterministic nonexistent sibling before returning ENOENT',
     field_global_targets: 'Global Hidden Targets (one per line)',
     field_global_targets_help: 'First-level names (su, MT2) or nested relative paths (Download/private).',
     field_global_packages: 'Packages Inheriting Global Rules (one per line)',
-    field_global_packages_help: 'UIDs of these packages inherit the global hidden targets and hide-all toggles.',
+    field_global_packages_help: 'These apps inherit the global hidden targets and hide-all toggles above.',
     field_exempt_root: 'Primary Visible Exemptions',
     field_exempt_public: 'Public Volume Visible Exemptions',
     app_inherit_global: 'Inherit Global Rules',
-    app_inherit_global_desc: 'Apply global hidden targets and hide-all toggles to this package',
+    app_inherit_global_desc: 'Apply global hidden targets and hide-all toggles to this app',
     app_specific_targets: 'App-Specific Hidden Targets (one per line)',
     app_specific_targets_help: 'First-level entries or nested relative paths hidden only for this app.',
-    probe_target_section: 'Probe Identity & Target Paths',
-    probe_uid_label: 'Simulated Caller UID (Real Kernel View)',
-    probe_uid_help: 'fvctl drops to the selected UID and executes real Linux syscalls directly against the kernel.',
+    probe_target_section: 'Probe Target',
+    probe_uid_label: 'Target App (UID)',
+    probe_uid_help: 'Test path visibility directly as the selected app without installing extra test apps.',
     label_primary_path: 'Primary Path',
     label_secondary_path: 'Secondary Path (for Rename / Move)',
-    section_common_probes: 'Common Probes',
-    section_mutation_probes: 'Mutation Probes (Side-Channel Checks)',
-    section_utilities: 'Utilities',
-    section_probe_output: 'Probe Output',
-    probe_output_empty: 'Tap any probe button above to execute a real kernel syscall test.',
+    section_common_probes: 'Common Checks',
+    section_mutation_probes: 'Write & Modify Checks',
+    section_utilities: 'Quick Actions',
+    section_probe_output: 'Result',
+    probe_output_empty: 'Tap any button above to run a check.',
     settings_group_appearance: 'Appearance & Language',
-    settings_group_runtime: 'Kernel Runtime',
+    settings_group_runtime: 'Runtime & Data',
     settings_ui_style: 'UI Style',
-    settings_ui_style_desc: 'Switch between Material 3 (Monet dynamic colors) and Miuix',
+    settings_ui_style_desc: 'Switch between Material 3 and Miuix',
     settings_theme: 'Theme',
     settings_theme_desc: 'Follow system, light, or dark',
     theme_system: 'Auto',
     theme_light: 'Light',
     theme_dark: 'Dark',
     settings_lang: 'Language / 语言',
-    settings_reset_stats: 'Reset Kernel Hit Counters',
-    settings_reset_stats_desc: 'Zero lookup/open/readdir/mutation/unicode counters',
-    settings_clear_policy: 'Clear Active Kernel Policy',
-    settings_clear_policy_desc: 'Clears in-memory kernel policy without deleting saved config.ini',
+    settings_reset_stats: 'Reset Counters',
+    settings_reset_stats_desc: 'Clear all activity counters shown on Home',
+    settings_clear_policy: 'Clear Active Rules',
+    settings_clear_policy_desc: 'Pause all active rules without deleting your saved config',
     settings_about: 'About & Open-Source Licenses',
-    about_tagline: 'Kernel-level VFS/FUSE storage visibility engine for Android 12+ GKI',
-    license_kernel_title: 'Kernel Module (kernel/fuseveil.ko)',
+    about_tagline: 'Shared storage directory visibility module for Android',
+    license_kernel_title: 'Core Module',
     license_kernel_desc: 'Licensed under GNU General Public License v2.0 only',
-    license_userspace_title: 'CLI Tool & Built-in WebUI',
-    license_userspace_desc: 'Freestanding fvctl and WebUI licensed under Apache License 2.0',
-    credit_fusehide_desc: 'Four-tab workflow, hide policy model, and probe flow adapted from XiaoTong6666/FuseHide (Copyright © 2026 XiaoTong6666)',
-    credit_webui_desc: 'KernelSU WebUI bridge, Monet theming, insets, history navigation, and motion inspired by ksu-webui-demo and Rouyashiki/YukiZygisk',
-    modal_applied_title: 'Applied Kernel Snapshot & Diff',
+    license_userspace_title: 'WebUI & CLI Tool',
+    license_userspace_desc: 'Licensed under Apache License 2.0',
+    credit_fusehide_desc: 'Layout, hide policy model, and probe flow adapted from XiaoTong6666/FuseHide (Copyright © 2026 XiaoTong6666)',
+    credit_webui_desc: 'WebUI bridge, dynamic colors, insets, and navigation motion inspired by ksu-webui-demo and Rouyashiki/YukiZygisk',
+    modal_applied_title: 'Active Configuration',
     nav_home: 'Home',
     nav_config: 'Config',
     nav_probe: 'Probe',
     nav_settings: 'Settings',
-    toast_applied: 'Policy atomically applied to kernel',
-    toast_reloaded: 'Kernel module reloaded',
+    toast_applied: 'Saved and applied',
+    toast_reloaded: 'Reloaded',
     toast_copied: 'Copied to clipboard',
-    toast_cleared: 'Kernel memory policy cleared',
-    toast_stats_reset: 'Interception counters reset',
+    toast_cleared: 'Active rules cleared',
+    toast_stats_reset: 'Counters reset',
   },
 };
 
@@ -891,23 +869,26 @@ function renderHome() {
   const toggle = document.getElementById('masterEnableToggle');
 
   hero.classList.remove('checking', 'healthy', 'error');
+  const isZh = state.lang === 'zh';
   if (!st || !st.loaded) {
     hero.classList.add('error');
     title.textContent = t('home_not_loaded');
-    summary.textContent = 'fuseveil.ko not detected';
+    summary.textContent = isZh ? '模块尚未加载，点击下方「重新加载」重试' : 'Module not loaded. Tap Reload to retry.';
     badge.classList.add('hidden');
     toggle.checked = false;
   } else if (!st.enabled) {
     hero.classList.add('checking');
     title.textContent = t('home_disabled');
-    summary.textContent = `${st.backend} · ${st.patched_callsites} callsites · Gen #${st.generation}`;
+    summary.textContent = isZh ? '隐藏功能已暂停，打开右侧开关即可恢复' : 'Hiding is paused. Toggle the switch to resume.';
     badge.textContent = st.backend.toUpperCase();
     badge.className = 'status-tag neutral';
     toggle.checked = false;
   } else {
     hero.classList.add('healthy');
     title.textContent = t('home_working');
-    summary.textContent = `${env ? env.version : 'v0.1.0'} · ${st.rule_count} rules · ${st.entry_count} entries`;
+    summary.textContent = isZh
+      ? `${env ? env.version : 'v0.1.8'} · 已生效 ${st.rule_count} 个应用规则`
+      : `${env ? env.version : 'v0.1.8'} · ${st.rule_count} app rules active`;
     badge.textContent = st.backend.toUpperCase();
     badge.className = 'status-tag primary';
     toggle.checked = true;
@@ -920,11 +901,15 @@ function renderHome() {
   ratioTag.className = activeCount >= 3 ? 'status-tag ok' : 'status-tag err';
 
   document.getElementById('engineDetail1').textContent =
-    st && st.loaded ? `fuseveil.ko (${st.backend}, ${st.veneer_slots} veneers)` : 'fuseveil.ko (offline)';
+    st && st.loaded
+      ? (isZh ? `模式：${st.backend} · 挂钩点：${st.patched_callsites}` : `Mode: ${st.backend} · Sites: ${st.patched_callsites}`)
+      : (isZh ? '模块未加载' : 'Offline');
   document.getElementById('engineDetail2').textContent =
-    st && st.loaded ? `Patched callsites: ${st.patched_callsites} · Blob: ${st.blob_size} B` : '--';
+    st && st.loaded
+      ? (isZh ? `已生效 ${st.rule_count} 个应用 · ${st.entry_count} 条规则项` : `${st.rule_count} apps · ${st.entry_count} entries`)
+      : '--';
 
-  document.getElementById('genTag').textContent = `Gen #${st && st.loaded ? st.generation : 0}`;
+  document.getElementById('genTag').textContent = `#${st && st.loaded ? st.generation : 0}`;
   const hits = (st && st.hits) || {};
   document.getElementById('statLookup').textContent = hits.lookup ?? 0;
   document.getElementById('statOpen').textContent = hits.open ?? 0;
@@ -938,7 +923,7 @@ function renderHome() {
   if (!state.applied || !state.applied.ok) {
     syncTag.textContent = t('sync_unavail');
     syncTag.className = 'status-tag err';
-    syncSum.textContent = 'No live kernel snapshot available';
+    syncSum.textContent = isZh ? '暂未读取到生效配置' : 'No active configuration loaded';
   } else if (diff.hasDiff) {
     syncTag.textContent = t('sync_diff');
     syncTag.className = 'status-tag warn';
@@ -946,7 +931,9 @@ function renderHome() {
   } else {
     syncTag.textContent = t('sync_ok');
     syncTag.className = 'status-tag ok';
-    syncSum.textContent = `Gen #${state.applied.generation} · ${state.applied.rules.length} UID rules active`;
+    syncSum.textContent = isZh
+      ? `配置已同步 · 当前生效 ${state.applied.rules.length} 个应用`
+      : `Up to date · ${state.applied.rules.length} apps active`;
   }
 
   if (env) {

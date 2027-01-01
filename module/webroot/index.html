@@ -79,7 +79,7 @@
           </div>
           <div class="hero-footer-bar">
             <button id="btnQuickApply" class="btn btn-tonal ripple-element" type="button" data-i18n="btn_apply_now">立即应用</button>
-            <button id="btnQuickReload" class="btn btn-ghost ripple-element" type="button" data-i18n="btn_reload_ko">重载内核模块</button>
+            <button id="btnQuickReload" class="btn btn-ghost ripple-element" type="button" data-i18n="btn_reload_ko">重新加载</button>
           </div>
         </div>
 
@@ -93,8 +93,8 @@
               </svg>
             </div>
             <div class="item-body">
-              <div class="item-title" data-i18n="home_kernel_engine">内核引擎</div>
-              <div id="engineDetail1" class="item-sub wrap">fuseveil.ko</div>
+              <div class="item-title" data-i18n="home_kernel_engine">模块状态</div>
+              <div id="engineDetail1" class="item-sub wrap">--</div>
               <div id="engineDetail2" class="item-sub wrap">--</div>
             </div>
             <span id="hookRatioTag" class="status-tag neutral">0/12</span>
@@ -108,7 +108,7 @@
               </svg>
             </div>
             <div class="item-body">
-              <div class="item-title" data-i18n="home_config_sync">配置同步与内核快照</div>
+              <div class="item-title" data-i18n="home_config_sync">配置状态</div>
               <div id="syncSummaryText" class="item-sub wrap">--</div>
             </div>
             <span id="syncStatusTag" class="status-tag neutral" data-i18n="state_checking">检测中</span>
@@ -117,8 +117,8 @@
 
         <div class="card">
           <div class="card-head">
-            <h2 class="section-title" data-i18n="home_hit_stats">实时内核拦截统计</h2>
-            <span id="genTag" class="status-tag neutral">Gen #0</span>
+            <h2 class="section-title" data-i18n="home_hit_stats">拦截统计</h2>
+            <span id="genTag" class="status-tag neutral">#0</span>
           </div>
           <div class="stats-grid">
             <div class="stat-tile"><div class="stat-num" id="statLookup">0</div><div class="stat-label">Lookup</div></div>
@@ -166,7 +166,7 @@
         </div>
 
         <div class="card">
-          <h2 class="section-title" data-i18n="home_capabilities">内核挂钩与存储环境</h2>
+          <h2 class="section-title" data-i18n="home_capabilities">运行环境</h2>
           <div id="hookChips" class="chip-wrap"></div>
           <div class="kv-list" id="storageEnvList"></div>
         </div>
@@ -194,7 +194,7 @@
       <!-- ==================== SUBPAGE: GLOBAL CONFIG ==================== -->
       <section id="page-global-config" class="page">
         <div class="banner-info" data-i18n="global_draft_banner">
-          编辑完成后点击右上角「保存并应用」，规则将原子写入 fuseveil.ko 并立即生效（无需重启）。
+          修改完成后点击右上角「保存并应用」，更改立即生效，无需重启。
         </div>
 
         <div class="card segmented-card">
@@ -391,7 +391,7 @@
                 <span class="item-title">FuseVeil</span>
                 <span id="aboutVersionTag" class="status-tag neutral">v0.1.8</span>
               </div>
-              <div class="item-sub wrap" data-i18n="about_tagline">面向 Android 12+ GKI 的内核级 VFS/FUSE 存储可见性引擎</div>
+              <div class="item-sub wrap" data-i18n="about_tagline">Android 共享存储目录隐藏模块</div>
             </div>
           </div>
 
@@ -434,7 +434,7 @@
     <div id="diffModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-hidden="true">
       <div class="modal-sheet">
         <div class="modal-header">
-          <h3 data-i18n="modal_applied_title">已应用内核快照 &amp; 差异对比</h3>
+          <h3 data-i18n="modal_applied_title">当前生效配置</h3>
           <button id="btnCloseDiff" class="icon-btn ripple-element" type="button" aria-label="Close">✕</button>
         </div>
         <div class="modal-body">
@@ -442,7 +442,7 @@
           <pre id="appliedSnapshotPre" class="console-box"></pre>
         </div>
         <div class="modal-footer">
-          <button id="btnRefreshApplied" class="btn btn-tonal ripple-element" type="button" data-i18n="btn_refresh_applied">刷新内核快照</button>
+          <button id="btnRefreshApplied" class="btn btn-tonal ripple-element" type="button" data-i18n="btn_refresh_applied">刷新</button>
           <button id="btnModalApply" class="btn btn-primary ripple-element" type="button" data-i18n="btn_apply_now">立即应用</button>
         </div>
       </div>
