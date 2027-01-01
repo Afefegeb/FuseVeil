@@ -655,6 +655,15 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 			return false;
 		return true;
 
+	case FV_SLOT_PATH_OPENAT:
+		/* Only when do_filp_open() was ThinLTO/PGO-inlined into open callers */
+		return strstarts(sym, "__arm64_sys_open") ||
+		       strstarts(sym, "__arm64_sys_creat") ||
+		       strstarts(sym, "__arm64_compat_sys_open") ||
+		       strstarts(sym, "__arm64_compat_sys_creat") ||
+		       strstarts(sym, "do_open_execat") ||
+		       strstarts(sym, "io_openat");
+
 	case FV_SLOT_DO_MKDIRAT:
 		return !strstarts(sym, "do_mkdirat") && strstr(sym, "mkdir") != NULL;
 
@@ -675,6 +684,10 @@ static bool fv_caller_allowed(enum fv_hook_slot_id slot, const char *sym)
 
 	case FV_SLOT_VFS_GETATTR:
 		/* Only hook userspace stat/fstat/fstatat/statx paths (no inode lock held) */
+		return !strstarts(sym, "vfs_getattr") && strstr(sym, "stat") != NULL;
+
+	case FV_SLOT_VFS_GETATTR_NOSEC:
+		/* Catches stat/fstat/newfstatat when ThinLTO/PGO inlines vfs_getattr() */
 		return !strstarts(sym, "vfs_getattr") && strstr(sym, "stat") != NULL;
 
 	default:
@@ -824,6 +837,15 @@ static int fv_install_all_hooks(void)
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_filp_open,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_filp_open,
 		},
+		[FV_SLOT_PATH_OPENAT] = {
+			.slot = FV_SLOT_PATH_OPENAT,
+			.hook_bit = FV_HOOK_PATH_OPENAT,
+			.required = false,
+			.check_putname = false,
+			.sym_names = { "path_openat", NULL },
+			.orig_stub_addr = (uintptr_t)&fv_orig_path_openat,
+			.hook_fn_addr = (uintptr_t)&fv_hook_path_openat,
+		},
 		[FV_SLOT_DO_MKDIRAT] = {
 			.slot = FV_SLOT_DO_MKDIRAT,
 			.hook_bit = FV_HOOK_DO_MKDIRAT,
@@ -877,6 +899,15 @@ static int fv_install_all_hooks(void)
 			.sym_names = { "vfs_getattr", NULL },
 			.orig_stub_addr = (uintptr_t)&fv_orig_vfs_getattr,
 			.hook_fn_addr = (uintptr_t)&fv_hook_vfs_getattr,
+		},
+		[FV_SLOT_VFS_GETATTR_NOSEC] = {
+			.slot = FV_SLOT_VFS_GETATTR_NOSEC,
+			.hook_bit = FV_HOOK_VFS_GETATTR_NOSEC,
+			.required = false,
+			.check_putname = false,
+			.sym_names = { "vfs_getattr_nosec", NULL },
+			.orig_stub_addr = (uintptr_t)&fv_orig_vfs_getattr_nosec,
+			.hook_fn_addr = (uintptr_t)&fv_hook_vfs_getattr_nosec,
 		},
 	};
 
@@ -1038,8 +1069,9 @@ static int fv_install_all_hooks(void)
 		return -ENOENT;
 	}
 
-	if (!(mask & (FV_HOOK_DO_SYS_OPEN | FV_HOOK_DO_SYS_OPENAT2 | FV_HOOK_DO_FILP_OPEN))) {
-		pr_err("none of do_sys_open / do_sys_openat2 / do_filp_open discovered any callsites\n");
+	if (!(mask & (FV_HOOK_DO_SYS_OPEN | FV_HOOK_DO_SYS_OPENAT2 |
+		      FV_HOOK_DO_FILP_OPEN | FV_HOOK_PATH_OPENAT))) {
+		pr_err("none of do_sys_open / do_sys_openat2 / do_filp_open / path_openat discovered any callsites\n");
 		fv_site_cnt = 0;
 		fv_unpatch_all_orig_stubs();
 		return -ENOENT;

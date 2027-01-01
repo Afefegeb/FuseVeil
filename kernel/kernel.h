@@ -31,6 +31,9 @@
 #include <asm/ptrace.h>
 
 #include <linux/atomic.h>
+#ifdef CONFIG_COMPAT
+#include <linux/compat.h>
+#endif
 #include <linux/compiler.h>
 #include <linux/cred.h>
 #include <linux/dcache.h>

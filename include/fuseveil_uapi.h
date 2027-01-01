@@ -68,6 +68,8 @@
 #define FV_HOOK_DO_SYS_OPENAT2   (1U << 9)
 #define FV_HOOK_DO_SYS_OPEN      (1U << 10)
 #define FV_HOOK_VFS_GETATTR      (1U << 11)
+#define FV_HOOK_PATH_OPENAT      (1U << 12)
+#define FV_HOOK_VFS_GETATTR_NOSEC (1U << 13)
 
 /* Global policy flags */
 #define FV_FLAG_ENABLED                (1U << 0)

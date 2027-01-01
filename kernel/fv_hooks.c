@@ -38,12 +38,14 @@ enum fv_hook_slot_id {
 	FV_SLOT_DO_SYS_OPEN,
 	FV_SLOT_DO_SYS_OPENAT2,
 	FV_SLOT_DO_FILP_OPEN,
+	FV_SLOT_PATH_OPENAT,
 	FV_SLOT_DO_MKDIRAT,
 	FV_SLOT_DO_MKNODAT,
 	FV_SLOT_DO_UNLINKAT,
 	FV_SLOT_DO_RMDIR,
 	FV_SLOT_DO_RENAMEAT2,
 	FV_SLOT_VFS_GETATTR,
+	FV_SLOT_VFS_GETATTR_NOSEC,
 	FV_SLOT_COUNT,
 };
 
@@ -72,12 +74,14 @@ FV_DEFINE_ORIG_STUB(fv_orig_filename_lookup);
 FV_DEFINE_ORIG_STUB(fv_orig_do_sys_open);
 FV_DEFINE_ORIG_STUB(fv_orig_do_sys_openat2);
 FV_DEFINE_ORIG_STUB(fv_orig_do_filp_open);
+FV_DEFINE_ORIG_STUB(fv_orig_path_openat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_mkdirat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_mknodat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_unlinkat);
 FV_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
 FV_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
 FV_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
+FV_DEFINE_ORIG_STUB(fv_orig_vfs_getattr_nosec);
 
 extern int fv_orig_iterate_dir(struct file *file, struct dir_context *ctx);
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
@@ -95,10 +99,14 @@ extern long fv_orig_do_sys_openat2(int dfd, const char __user *filename,
 				   struct open_how *how);
 extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
 					 const struct open_flags *op);
+extern struct file *fv_orig_path_openat(void *nd, const struct open_flags *op,
+					unsigned int flags);
 extern int fv_orig_do_unlinkat(int dfd, struct filename *name);
 extern int fv_orig_do_rmdir(int dfd, struct filename *name);
 extern int fv_orig_vfs_getattr(const struct path *path, struct kstat *stat,
 			       u32 request_mask, unsigned int query_flags);
+extern int fv_orig_vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+				     u32 request_mask, unsigned int query_flags);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 extern long fv_orig_do_mkdirat(int dfd, const char __user *pathname, umode_t mode);
@@ -1282,6 +1290,129 @@ FV_HOOK_NO_TAIL struct file *fv_hook_do_filp_open(int dfd, struct filename *path
 }
 
 /* =========================================================================
+ * Hook 3d: path_openat() - catches openat/openat2 when Clang ThinLTO + PGO
+ *          inlines do_sys_open() + do_sys_openat2() + do_filp_open() all the
+ *          way into __arm64_sys_openat (e.g. Android 13+ GKI .text.hot).
+ *          Never dereferences version-private struct nameidata.
+ * ========================================================================= */
+
+static struct file *fv_hook_path_openat_impl(void *nd,
+					     const struct open_flags *op,
+					     unsigned int flags)
+{
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+	const char __user *ufilename = NULL;
+	int dfd = AT_FDCWD;
+	int open_flag = 0;
+	char *kbuf = NULL;
+	struct file *f;
+
+	if (likely(interest == 0))
+		return fv_orig_path_openat(nd, op, flags);
+
+	if (op)
+		open_flag = *(const int *)op;
+
+	{
+		struct pt_regs *regs = task_pt_regs(current);
+
+		if (regs && user_mode(regs)) {
+#ifdef CONFIG_COMPAT
+			if (is_compat_task()) {
+				if (regs->syscallno == 322 || regs->syscallno == 437) {
+					/* __NR_compat_openat / __NR_compat_openat2 */
+					dfd = (int)(s32)regs->regs[0];
+					ufilename = (const char __user *)(uintptr_t)(uint32_t)regs->regs[1];
+				} else if (regs->syscallno == 5 || regs->syscallno == 8) {
+					/* __NR_compat_open / __NR_compat_creat */
+					dfd = AT_FDCWD;
+					ufilename = (const char __user *)(uintptr_t)(uint32_t)regs->regs[0];
+				}
+			} else
+#endif
+			{
+				if (regs->syscallno == 56 || regs->syscallno == 437) {
+					/* ARM64 __NR_openat (56) / __NR_openat2 (437) */
+					dfd = (int)(s32)regs->regs[0];
+					ufilename = (const char __user *)regs->regs[1];
+				}
+			}
+		}
+	}
+
+	if (interest == 1) {
+		if (!ufilename || !(flags & LOOKUP_RCU))
+			return fv_orig_path_openat(nd, op, flags);
+		if (!fv_user_path_maybe_non_ascii(ufilename))
+			return fv_orig_path_openat(nd, op, flags);
+	}
+
+	/* Run pre-check once on the initial LOOKUP_RCU pass (before FUSE I/O) */
+	if (ufilename && (flags & LOOKUP_RCU)) {
+		long pre = fv_open_user_precheck(uid, interest, mut_guard,
+						 dfd, ufilename, open_flag, &kbuf);
+
+		if (pre < 0)
+			return ERR_PTR(pre);
+	}
+
+	f = fv_orig_path_openat(nd, op, flags);
+	if (!IS_ERR(f)) {
+		enum fv_match_result res = fv_match_resolved_path(uid, &f->f_path);
+
+		if (res != FV_MATCH_NONE) {
+			fput(f);
+			kfree(kbuf);
+			if (res == FV_MATCH_UNICODE_GUARD)
+				atomic64_inc(&fv_stat_unicode_guard);
+			else
+				atomic64_inc(&fv_stat_open);
+			return ERR_PTR(-ENOENT);
+		}
+		kfree(kbuf);
+		return f;
+	}
+
+	if (interest == 2) {
+		long err = PTR_ERR(f);
+
+		if (err == -EEXIST || err == -EISDIR || err == -ENOTDIR ||
+		    err == -EACCES || err == -ELOOP) {
+			if (!kbuf && ufilename) {
+				kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+				if (kbuf && fv_copy_user_path(ufilename, kbuf, PATH_MAX) != 0) {
+					kfree(kbuf);
+					kbuf = NULL;
+				}
+			}
+			if (kbuf) {
+				long mapped = fv_open_user_post_err(uid, interest, mut_guard,
+								    dfd, kbuf, open_flag, err);
+				kfree(kbuf);
+				return ERR_PTR(mapped);
+			}
+		}
+	}
+
+	kfree(kbuf);
+	return f;
+}
+
+FV_HOOK_NO_TAIL struct file *fv_hook_path_openat(void *nd,
+						 const struct open_flags *op,
+						 unsigned int flags)
+{
+	struct file *f;
+
+	fv_inflight_enter();
+	f = fv_hook_path_openat_impl(nd, op, flags);
+	fv_inflight_exit();
+	return f;
+}
+
+/* =========================================================================
  * Hooks 4-8: Mutation guards (mkdirat, mknodat, unlinkat, rmdir, renameat2)
  * All include pure-ASCII fast path for interest == 1 to keep system overhead ~0.
  * ========================================================================= */
@@ -1671,10 +1802,9 @@ static noinline unsigned int fv_count_hidden_subdirs(const struct path *dir_path
 	return nctx.hidden_dirs;
 }
 
-static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
-				    u32 request_mask, unsigned int query_flags)
+static noinline void fv_adjust_dir_nlink(const struct path *path,
+					 struct kstat *stat, u32 request_mask)
 {
-	int ret = fv_orig_vfs_getattr(path, stat, request_mask, query_flags);
 	uint32_t uid;
 	char *pbuf = NULL;
 	const char *p;
@@ -1685,20 +1815,20 @@ static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
 	bool may_hide = false;
 	struct fv_policy_rcu *pol;
 
-	if (ret != 0 || !path || !stat || !S_ISDIR(stat->mode) || stat->nlink <= 2U)
-		return ret;
+	if (!path || !stat || !S_ISDIR(stat->mode) || stat->nlink <= 2U)
+		return;
 
 	if (!(request_mask & STATX_NLINK))
-		return ret;
+		return;
 
 	uid = fv_current_uid_val();
 	if (likely(fv_check_uid_interest(uid, NULL) < 2))
-		return ret;
+		return;
 
 	p = fv_path_to_str_alloc(path, &pbuf, &plen);
 	if (!p || !fv_extract_storage_root(p, plen, &is_public, &rel, &rel_len)) {
 		kfree(pbuf);
-		return ret;
+		return;
 	}
 
 	rcu_read_lock();
@@ -1722,6 +1852,15 @@ static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
 	}
 
 	kfree(pbuf);
+}
+
+static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
+				    u32 request_mask, unsigned int query_flags)
+{
+	int ret = fv_orig_vfs_getattr(path, stat, request_mask, query_flags);
+
+	if (ret == 0)
+		fv_adjust_dir_nlink(path, stat, request_mask);
 	return ret;
 }
 
@@ -1732,6 +1871,27 @@ FV_HOOK_NO_TAIL int fv_hook_vfs_getattr(const struct path *path, struct kstat *s
 
 	fv_inflight_enter();
 	ret = fv_hook_vfs_getattr_impl(path, stat, request_mask, query_flags);
+	fv_inflight_exit();
+	return ret;
+}
+
+static int fv_hook_vfs_getattr_nosec_impl(const struct path *path, struct kstat *stat,
+					  u32 request_mask, unsigned int query_flags)
+{
+	int ret = fv_orig_vfs_getattr_nosec(path, stat, request_mask, query_flags);
+
+	if (ret == 0)
+		fv_adjust_dir_nlink(path, stat, request_mask);
+	return ret;
+}
+
+FV_HOOK_NO_TAIL int fv_hook_vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+					      u32 request_mask, unsigned int query_flags)
+{
+	int ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_vfs_getattr_nosec_impl(path, stat, request_mask, query_flags);
 	fv_inflight_exit();
 	return ret;
 }
