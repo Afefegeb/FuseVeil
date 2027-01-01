@@ -8,7 +8,7 @@
  * KernelSU WebUI pm/icon/toast/ripple integration adapted from KOWX712/ksu-webui-demo.
  */
 
-import { exec, toast as ksuToast, pm, listPackages, getPackagesInfo } from './assets/kernelsu.js';
+import { exec, fullScreen, enableEdgeToEdge, toast as ksuToast, pm, listPackages, getPackagesInfo } from './assets/kernelsu.js';
 
 const MODDIR = '/data/adb/modules/fuseveil';
 const SYNC_SH = `${MODDIR}/scripts/sync.sh`;
@@ -234,6 +234,8 @@ const state = {
   activeTab: 'home',
   subpage: null,
   detailPkg: null,
+  modalOpen: false,
+  scrollPositions: {},
   appFilter: 'all',
   appQuery: '',
   status: null,
@@ -361,7 +363,7 @@ function demoExec(cmd) {
         loaded: true,
         proto: 1,
         backend: 'raw-veneer',
-        hook_mask: 255,
+        hook_mask: 0xfff,
         enabled: state.draft.enabled,
         flags: 121,
         generation: 3,
@@ -589,10 +591,177 @@ function serializeConfigIni(cfg) {
   return out.join('\n') + '\n';
 }
 
-/* ==================== Navigation with Directional Transitions ==================== */
-function showPage(transition = 'tab') {
+/* ==================== History-Backed Navigation & M3E Motion ==================== */
+const MOTION_EASING = 'cubic-bezier(0.2, 0.8, 0.2, 1)';
+const reducedMotionQuery = typeof matchMedia === 'function'
+  ? matchMedia('(prefers-reduced-motion: reduce)')
+  : null;
+
+function animateSurface(el, transition = 'tab') {
+  if (!el || typeof el.animate !== 'function' || reducedMotionQuery?.matches) return;
+  const fromTransform =
+    transition === 'push'
+      ? 'translateX(20px)'
+      : transition === 'pop'
+        ? 'translateX(-14px)'
+        : 'translateY(10px)';
+  for (const anim of el.getAnimations()) anim.cancel();
+  el.animate(
+    [
+      { opacity: 0, transform: fromTransform },
+      { opacity: 1, transform: 'none' },
+    ],
+    {
+      duration: transition === 'pop' ? 180 : 220,
+      easing: MOTION_EASING,
+    }
+  );
+}
+
+function buildNavState(tab, sub = null, pkg = null, modal = false) {
+  return { fvNav: true, fvTab: tab, fvSub: sub, fvPkg: pkg, fvModal: modal };
+}
+
+function buildNavUrl(tab, sub = null) {
+  const url = new URL(location.href);
+  url.searchParams.set('tab', tab);
+  if (sub) url.searchParams.set('view', sub);
+  else url.searchParams.delete('view');
+  return url;
+}
+
+function initHistory() {
+  try {
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    const cur = history.state;
+    if (cur && cur.fvNav) {
+      state.activeTab = cur.fvTab || 'home';
+      state.subpage = cur.fvSub || null;
+      state.detailPkg = cur.fvPkg || null;
+      state.modalOpen = Boolean(cur.fvModal);
+      return;
+    }
+    const params = new URLSearchParams(location.search);
+    const reqTab = ['home', 'config', 'probe', 'settings'].includes(params.get('tab'))
+      ? params.get('tab')
+      : 'home';
+    history.replaceState(buildNavState('home'), '', buildNavUrl('home'));
+    if (reqTab !== 'home') {
+      state.activeTab = reqTab;
+      history.pushState(buildNavState(reqTab), '', buildNavUrl(reqTab));
+    }
+  } catch {
+    // Some embedded file:// WebViews restrict replaceState with query URLs; fall back cleanly.
+    try {
+      history.replaceState(buildNavState('home'), '');
+    } catch {}
+  }
+}
+
+function pushNavHistory(nextState) {
+  try {
+    history.pushState(nextState, '', buildNavUrl(nextState.fvTab, nextState.fvSub));
+  } catch {
+    try {
+      history.pushState(nextState, '');
+    } catch {}
+  }
+}
+
+function replaceNavHistory(nextState) {
+  try {
+    history.replaceState(nextState, '', buildNavUrl(nextState.fvTab, nextState.fvSub));
+  } catch {
+    try {
+      history.replaceState(nextState, '');
+    } catch {}
+  }
+}
+
+function saveCurrentScroll() {
+  if (!state.subpage) {
+    state.scrollPositions[state.activeTab] = window.scrollY || 0;
+  }
+}
+
+function navigateTab(tab) {
+  if (state.modalOpen) {
+    closeDiffModal();
+    return;
+  }
+  if (state.activeTab === tab && !state.subpage) return;
+  saveCurrentScroll();
+
+  const wasHome = state.activeTab === 'home' && !state.subpage;
+  state.activeTab = tab;
+  state.subpage = null;
+  state.detailPkg = null;
+
+  if (tab === 'home') {
+    if (history.state?.fvNav && (history.state.fvTab !== 'home' || history.state.fvSub)) {
+      history.back();
+      return;
+    }
+  } else if (wasHome) {
+    pushNavHistory(buildNavState(tab));
+  } else {
+    replaceNavHistory(buildNavState(tab));
+  }
+  showPage('tab', { restoreScroll: true });
+}
+
+function openSubpage(sub, pkg = null) {
+  saveCurrentScroll();
+  state.subpage = sub;
+  state.detailPkg = pkg;
+  pushNavHistory(buildNavState(state.activeTab, sub, pkg, false));
+  showPage('push', { restoreScroll: false });
+}
+
+function closeSubpage() {
+  if (!state.subpage) return;
+  if (history.state?.fvNav && history.state.fvSub) {
+    history.back();
+    return;
+  }
+  state.subpage = null;
+  state.detailPkg = null;
+  showPage('pop', { restoreScroll: true });
+}
+
+function handlePopState(ev) {
+  const s = ev.state && ev.state.fvNav
+    ? ev.state
+    : buildNavState('home', null, null, false);
+
+  // 1. Handle modal open/close transitions first
+  if (state.modalOpen && !s.fvModal) {
+    hideDiffModalElement();
+  } else if (!state.modalOpen && s.fvModal) {
+    showDiffModalElement();
+  }
+
+  // 2. Handle subpage / tab transitions
+  const prevSub = state.subpage;
+  const prevTab = state.activeTab;
+  const nextTab = s.fvTab || 'home';
+  const nextSub = s.fvSub || null;
+  const nextPkg = s.fvPkg || null;
+
+  if (prevSub !== nextSub || prevTab !== nextTab || state.detailPkg !== nextPkg) {
+    if (!prevSub && nextSub) saveCurrentScroll();
+    state.activeTab = nextTab;
+    state.subpage = nextSub;
+    state.detailPkg = nextPkg;
+
+    const transition = prevSub && !nextSub ? 'pop' : !prevSub && nextSub ? 'push' : 'tab';
+    showPage(transition, { restoreScroll: !nextSub });
+  }
+}
+
+function showPage(transition = 'tab', { restoreScroll = false } = {}) {
   document.querySelectorAll('.page').forEach((p) => {
-    p.classList.remove('active', 'anim-tab', 'anim-push', 'anim-pop');
+    p.classList.remove('active');
   });
 
   const backBtn = document.getElementById('backBtn');
@@ -636,12 +805,14 @@ function showPage(transition = 'tab') {
 
   if (targetEl) {
     targetEl.classList.add('active');
-    void targetEl.offsetWidth; // trigger clean GPU transition frame
-    targetEl.classList.add(
-      transition === 'push' ? 'anim-push' : transition === 'pop' ? 'anim-pop' : 'anim-tab'
-    );
+    animateSurface(targetEl, transition);
   }
-  window.scrollTo({ top: 0, behavior: 'instant' });
+
+  const nextTop = restoreScroll ? (state.scrollPositions[state.activeTab] || 0) : 0;
+  requestAnimationFrame(() => {
+    window.scrollTo({ top: nextTop, behavior: 'instant' });
+    document.getElementById('topbar').classList.toggle('scrolled', nextTop > 4);
+  });
 }
 
 /* ==================== Rendering ==================== */
@@ -744,11 +915,23 @@ function renderHome() {
     document.getElementById('infoDevice').textContent = env.device || '--';
     document.getElementById('infoAndroid').textContent = env.android || '--';
     document.getElementById('storageEnvList').innerHTML = [
-      ['ro.fuse.bpf.is_running', env.fuse_bpf],
-      ['persist.sys.vold_app_data_isolation_enabled', env.vold_isolation],
-      ['external_storage.sdcardfs.enabled', env.sdcardfs],
+      ['FUSE BPF', 'ro.fuse.bpf.is_running', env.fuse_bpf],
+      ['Vold App Data Isolation', 'persist.sys.vold_app_data_isolation_enabled', env.vold_isolation],
+      ['SDCardFS', 'external_storage.sdcardfs.enabled', env.sdcardfs],
     ]
-      .map(([k, v]) => `<div class="kv-row"><span class="kv-k">${k}</span><span class="kv-v">${v}</span></div>`)
+      .map(([title, key, val]) => {
+        const v = String(val ?? 'unknown');
+        const cls = v === 'true' ? 'ok' : v === 'false' ? 'neutral' : 'warn';
+        return (
+          `<div class="kv-row">` +
+            `<div class="kv-key-col">` +
+              `<span class="kv-title">${escapeHtml(title)}</span>` +
+              `<span class="kv-k">${escapeHtml(key)}</span>` +
+            `</div>` +
+            `<span class="status-tag ${cls} kv-v">${escapeHtml(v)}</span>` +
+          `</div>`
+        );
+      })
       .join('');
   }
 
@@ -883,9 +1066,7 @@ function renderConfigList() {
 
   container.querySelectorAll('.app-row').forEach((row) => {
     row.addEventListener('click', () => {
-      state.detailPkg = row.dataset.pkg;
-      state.subpage = 'app-detail';
-      showPage('push');
+      openSubpage('app-detail', row.dataset.pkg);
     });
   });
 }
@@ -997,8 +1178,7 @@ async function saveAndApplyConfig() {
   }
   showToast(t('toast_applied'));
   if (state.subpage) {
-    state.subpage = null;
-    showPage('pop');
+    closeSubpage();
   }
   await refreshAll();
 }
@@ -1052,23 +1232,42 @@ async function runProbe(op, overrideUid = null) {
   box.scrollTop = box.scrollHeight;
 }
 
-/* ==================== Modal Helper ==================== */
-function openDiffModal() {
+/* ==================== Modal Helper (History-Aware) ==================== */
+function showDiffModalElement() {
   const modal = document.getElementById('diffModal');
   document.getElementById('diffSummaryBox').textContent = computeDraftVsAppliedDiff().summary;
   document.getElementById('appliedSnapshotPre').textContent = JSON.stringify(state.applied || {}, null, 2);
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
+  state.modalOpen = true;
 }
 
-function closeDiffModal() {
+function hideDiffModalElement() {
   const modal = document.getElementById('diffModal');
   modal.classList.remove('open');
   modal.setAttribute('aria-hidden', 'true');
+  state.modalOpen = false;
+}
+
+function openDiffModal() {
+  if (state.modalOpen) return;
+  showDiffModalElement();
+  pushNavHistory(buildNavState(state.activeTab, state.subpage, state.detailPkg, true));
+}
+
+function closeDiffModal() {
+  if (!state.modalOpen) return;
+  if (history.state?.fvNav && history.state.fvModal) {
+    history.back();
+    return;
+  }
+  hideDiffModalElement();
 }
 
 /* ==================== Event Wiring ==================== */
 function bindEvents() {
+  window.addEventListener('popstate', handlePopState);
+
   window.addEventListener(
     'scroll',
     () => {
@@ -1082,17 +1281,11 @@ function bindEvents() {
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (state.activeTab === btn.dataset.tab && !state.subpage) return;
-      state.activeTab = btn.dataset.tab;
-      state.subpage = null;
-      showPage('tab');
+      navigateTab(btn.dataset.tab);
     });
   });
 
-  document.getElementById('backBtn').addEventListener('click', () => {
-    state.subpage = null;
-    showPage('pop');
-  });
+  document.getElementById('backBtn').addEventListener('click', closeSubpage);
 
   document.getElementById('saveSubpageBtn').addEventListener('click', saveAndApplyConfig);
   document.getElementById('refreshBtn').addEventListener('click', refreshAll);
@@ -1112,8 +1305,7 @@ function bindEvents() {
   });
 
   document.getElementById('btnOpenGlobalConfig').addEventListener('click', () => {
-    state.subpage = 'global-config';
-    showPage('push');
+    openSubpage('global-config');
   });
 
   document.getElementById('btnRestoreDefaults').addEventListener('click', () => {
@@ -1230,8 +1422,20 @@ function bindEvents() {
   });
 }
 
-applyPreferences();
-bindRipples();
-bindEvents();
-showPage('tab');
-refreshAll();
+function bootWebUI() {
+  try {
+    fullScreen(true);
+    void enableEdgeToEdge(true).catch(() => false);
+  } catch {
+    // Older hosts may omit fullScreen/enableEdgeToEdge
+  }
+
+  initHistory();
+  applyPreferences();
+  bindRipples();
+  bindEvents();
+  showPage('tab');
+  refreshAll();
+}
+
+bootWebUI();

@@ -42,4 +42,10 @@ fgetpriority (https://github.com/Afefegeb/fgetpriority)
 ksu-webui-demo (https://github.com/KOWX712/ksu-webui-demo)
   KernelSU WebUI bridge (module/webroot/assets/kernelsu.js), Monet dynamic
   color and window-inset CSS tokens, PackageManager/icon integration, and
-  MD3 ripple interaction adapted from KOWX712/ksu-webui-demo.
+  MD3 ripple interaction adapted from KOWX712/ksu-webui-demo (MIT).
+
+YukiZygisk WebUI (https://github.com/Rouyashiki/YukiZygisk)
+  History-backed subpage/modal back-gesture navigation, per-tab scroll
+  restoration, FactRow overflow-safe layout, and Web Animations API
+  transition patterns inspired by Rouyashiki/YukiZygisk (MIT, derived
+  from KOWX712/ksu-webui-demo).
