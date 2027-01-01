@@ -182,7 +182,12 @@ jobs:
           VERSION=$(grep '^version=' module.prop | cut -f2 -d=)
           VERSION_CODE=$(grep '^versionCode=' module.prop | cut -f2 -d=)
           RELEASE_TAG="${VERSION}-${VERSION_CODE}"
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          ZIP_BASE="fuseveil_${RELEASE_TAG}_${SHORT_SHA}"
+          ZIP_NAME="${ZIP_BASE}.zip"
           echo "RELEASE_TAG=$RELEASE_TAG" >> $GITHUB_OUTPUT
+          echo "ZIP_BASE=$ZIP_BASE" >> $GITHUB_OUTPUT
+          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_OUTPUT
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.publish_release }}" = "true" ]; then
             echo "SHOULD_RELEASE=true" >> $GITHUB_OUTPUT
           elif [ "${{ github.event_name }}" = "push" ] && [ "${{ startsWith(github.ref, 'refs/tags/v') }}" = "true" ]; then
@@ -190,14 +195,14 @@ jobs:
           else
             echo "SHOULD_RELEASE=false" >> $GITHUB_OUTPUT
           fi
-          zip -r "fuseveil_${RELEASE_TAG}.zip" *
+          zip -r "${ZIP_NAME}" *
 
       - name: Upload module ZIP
         uses: actions/upload-artifact@v7
         with:
           archive: false
-          name: "fuseveil_${{ steps.zip.outputs.RELEASE_TAG }}"
-          path: module/fuseveil_${{ steps.zip.outputs.RELEASE_TAG }}.zip
+          name: "${{ steps.zip.outputs.ZIP_BASE }}"
+          path: module/${{ steps.zip.outputs.ZIP_NAME }}
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -208,4 +213,4 @@ jobs:
           name: ${{ steps.zip.outputs.RELEASE_TAG }}
           tag_name: ${{ steps.zip.outputs.RELEASE_TAG }}
           files: |
-            module/fuseveil_${{ steps.zip.outputs.RELEASE_TAG }}.zip
+            module/${{ steps.zip.outputs.ZIP_NAME }}
