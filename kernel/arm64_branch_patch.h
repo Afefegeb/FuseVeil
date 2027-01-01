@@ -35,6 +35,9 @@
 
 #define FV_VENEER_INSNS         6U
 #define FV_VENEER_BYTES         (FV_VENEER_INSNS * sizeof(uint32_t))
+#define FV_VENEER_RELAY_OFF     24U
+#define FV_VENEER_RELAY_INSNS   2U
+#define FV_VENEER_SLOT_INSNS    (FV_VENEER_INSNS + FV_VENEER_RELAY_INSNS)
 #define FV_VENEER_SLOT_STRIDE   32U
 #define FV_MAX_VENEER_SLOTS     16U
 
@@ -93,6 +96,24 @@ static inline uint32_t fv_aarch64_encode_branch(uint64_t pc, uint64_t target, bo
 	if ((delta & 3LL) != 0 || delta < -(1LL << 27) || delta >= (1LL << 27))
 		return 0U;
 	return (link ? 0x94000000U : 0x14000000U) | ((uint32_t)(delta >> 2) & 0x03ffffffU);
+}
+
+/*
+ * Emit an 8-byte BTI-safe return relay at the tail of a 32B core-.text veneer slot:
+ *   bti c          (valid landing pad for BR x16 from out-of-range .ko fv_orig_*)
+ *   b target_addr  (direct PC-relative B clears PSTATE.BTYPE=0b00, safe even when
+ *                   target_addr is a static kernel function without bti c)
+ */
+static inline bool fv_arm64_build_return_relay(uint32_t out[FV_VENEER_RELAY_INSNS],
+					       uint64_t relay_pc, uint64_t target)
+{
+	uint32_t b_insn = fv_aarch64_encode_branch(relay_pc + sizeof(uint32_t), target, false);
+
+	if (!b_insn)
+		return false;
+	out[0] = FV_AARCH64_BTI_C;
+	out[1] = b_insn;
+	return true;
 }
 
 #ifdef __KERNEL__

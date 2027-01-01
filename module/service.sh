@@ -4,7 +4,10 @@ MODDIR=${0%/*}
 KO="$MODDIR/ko/fuseveil.ko"
 SYNC="$MODDIR/scripts/sync.sh"
 MARKER="/dev/.fv_pfd_loaded"
+GUARD_FILE="/data/adb/fuseveil/.boot_guard"
 CUR_VC=$(grep '^versionCode=' "$MODDIR/module.prop" 2>/dev/null)
+
+[ -f "$MODDIR/disable" ] && exit 0
 
 FORCE_RELOAD=0
 if [ "$1" = "--no-bg" ] || [ "$1" = "--reload" ]; then
@@ -43,6 +46,7 @@ fi
 if [ -x "$SYNC" ]; then
   if [ "$1" = "--no-bg" ] || [ "$1" = "--reload" ] || [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
     sh "$SYNC" apply >/dev/null 2>&1
+    rm -f "$GUARD_FILE" 2>/dev/null
   else
     sh "$SYNC" apply >/dev/null 2>&1
     (
@@ -51,8 +55,11 @@ if [ -x "$SYNC" ]; then
         sleep 2
         _wait=$((_wait + 2))
       done
-      sleep 2
+      sleep 5
       sh "$SYNC" apply >/dev/null 2>&1
+      [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && rm -f "$GUARD_FILE" 2>/dev/null
     ) &
   fi
+elif [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
+  rm -f "$GUARD_FILE" 2>/dev/null
 fi

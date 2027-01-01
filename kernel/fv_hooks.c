@@ -102,7 +102,6 @@ extern struct file *fv_orig_do_filp_open(int dfd, struct filename *pathname,
 extern struct file *fv_orig_path_openat(void *nd, const struct open_flags *op,
 					unsigned int flags);
 extern int fv_orig_do_unlinkat(int dfd, struct filename *name);
-extern int fv_orig_do_rmdir(int dfd, struct filename *name);
 extern int fv_orig_vfs_getattr(const struct path *path, struct kstat *stat,
 			       u32 request_mask, unsigned int query_flags);
 extern int fv_orig_vfs_getattr_nosec(const struct path *path, struct kstat *stat,
@@ -111,11 +110,13 @@ extern int fv_orig_vfs_getattr_nosec(const struct path *path, struct kstat *stat
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 extern long fv_orig_do_mkdirat(int dfd, const char __user *pathname, umode_t mode);
 extern long fv_orig_do_mknodat(int dfd, const char __user *filename, umode_t mode, unsigned int dev);
+extern long fv_orig_do_rmdir(int dfd, const char __user *pathname);
 extern int fv_orig_do_renameat2(int olddfd, const char __user *oldname,
 				int newdfd, const char __user *newname, unsigned int flags);
 #else
 extern int fv_orig_do_mkdirat(int dfd, struct filename *name, umode_t mode);
 extern int fv_orig_do_mknodat(int dfd, struct filename *name, umode_t mode, unsigned int dev);
+extern int fv_orig_do_rmdir(int dfd, struct filename *name);
 extern int fv_orig_do_renameat2(int olddfd, struct filename *from,
 				int newdfd, struct filename *to, unsigned int flags);
 #endif
@@ -1696,6 +1697,44 @@ FV_HOOK_NO_TAIL int fv_hook_do_unlinkat(int dfd, struct filename *name)
 	return ret;
 }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
+static long fv_hook_do_rmdir_impl(int dfd, const char __user *pathname)
+{
+	uint32_t uid = fv_current_uid_val();
+	bool mut_guard = false;
+	int interest = fv_check_uid_interest(uid, &mut_guard);
+
+	if (unlikely(interest >= 1 && mut_guard)) {
+		if (interest == 1 && !fv_user_path_maybe_non_ascii(pathname))
+			return fv_orig_do_rmdir(dfd, pathname);
+		{
+			char *kbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+
+			if (kbuf) {
+				if (fv_copy_user_path(pathname, kbuf, PATH_MAX) == 0 &&
+				    (interest == 2 || fv_str_has_non_ascii(kbuf)) &&
+				    fv_classify_raw_at_masked(uid, dfd, kbuf) != FV_MATCH_NONE) {
+					kfree(kbuf);
+					atomic64_inc(&fv_stat_mutation);
+					return -ENOENT;
+				}
+				kfree(kbuf);
+			}
+		}
+	}
+	return fv_orig_do_rmdir(dfd, pathname);
+}
+
+FV_HOOK_NO_TAIL long fv_hook_do_rmdir(int dfd, const char __user *pathname)
+{
+	long ret;
+
+	fv_inflight_enter();
+	ret = fv_hook_do_rmdir_impl(dfd, pathname);
+	fv_inflight_exit();
+	return ret;
+}
+#else
 static int fv_hook_do_rmdir_impl(int dfd, struct filename *name)
 {
 	uint32_t uid = fv_current_uid_val();
@@ -1724,6 +1763,7 @@ FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
 	fv_inflight_exit();
 	return ret;
 }
+#endif
 
 /* =========================================================================
  * Hook 9: vfs_getattr() - keep parent directory st_nlink consistent with

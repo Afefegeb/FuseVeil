@@ -209,7 +209,7 @@ struct fv_orig_stub_state {
 static struct fv_orig_stub_state fv_orig_stubs[FV_SLOT_COUNT];
 
 static int fv_patch_orig_stub(enum fv_hook_slot_id slot, uintptr_t stub_sym,
-			      uintptr_t target_addr)
+			      uintptr_t target_addr, uintptr_t relay_addr)
 {
 	uintptr_t stub_entry = fv_unwrap_cfi_jt(stub_sym);
 	uintptr_t site = stub_entry + sizeof(uint32_t); /* right after hint #34 */
@@ -219,14 +219,22 @@ static int fv_patch_orig_stub(enum fv_hook_slot_id slot, uintptr_t stub_sym,
 	unsigned int cnt, i;
 	int ret;
 
-	if (__builtin_labs(delta) < FV_BL_MAX_DELTA) {
+	if (!force_veneer && __builtin_labs(delta) < FV_BL_MAX_DELTA) {
 		insns[0] = aarch64_insn_gen_branch_imm(site, target_addr,
 						       AARCH64_INSN_BRANCH_NOLINK);
 		if (insns[0] == AARCH64_BREAK_FAULT)
 			return -EINVAL;
 		cnt = 1U;
 	} else {
-		fv_arm64_emit_mov64(insns, 16U, (uint64_t)target_addr);
+		/*
+		 * Hardware BTI safety: NEVER emit raw BR x16 directly into a static
+		 * kernel function (which may lack a BTI c landing pad and fault with
+		 * EC=0x0d). Always bounce through our core-.text return relay
+		 * (bti c; B target_addr), where direct B clears PSTATE.BTYPE=0b00.
+		 */
+		if (!relay_addr)
+			return -ERANGE;
+		fv_arm64_emit_mov64(insns, 16U, (uint64_t)relay_addr);
 		insns[4] = FV_AARCH64_BR_X16;
 		cnt = 5U;
 	}
@@ -473,16 +481,16 @@ static void fv_veneer_pool_unpatch(void)
 	for (s = 0; s < fv_veneer_slot_cnt; s++) {
 		uintptr_t slot_addr = fv_veneer_slots_installed[s].addr;
 		uint32_t orig_fill = fv_veneer_slots_installed[s].orig_fill;
-		void *addrs[FV_VENEER_INSNS];
-		uint32_t insns[FV_VENEER_INSNS];
+		void *addrs[FV_VENEER_SLOT_INSNS];
+		uint32_t insns[FV_VENEER_SLOT_INSNS];
 
 		if (!slot_addr)
 			continue;
-		for (i = 0; i < FV_VENEER_INSNS; i++) {
+		for (i = 0; i < FV_VENEER_SLOT_INSNS; i++) {
 			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
 			insns[i] = orig_fill;
 		}
-		aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+		aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_SLOT_INSNS);
 	}
 
 	fv_veneer_slot_cnt = 0;
@@ -490,14 +498,18 @@ static void fv_veneer_pool_unpatch(void)
 }
 
 /*
- * Scatter-allocate 32B Tier-2 veneers ONLY for active hooks (slot_counts[s] > 0)
- * across all verified linker alignment padding gaps in [_stext, _etext).
+ * Scatter-allocate 32B Tier-2 dual slots ONLY for active hooks (slot_counts[s] > 0)
+ * across all verified linker alignment padding gaps in [_stext, _etext):
+ *   [+0 ..+23] 6-insn forward veneer  (caller -> fv_hook_* in .ko)
+ *   [+24..+31] 2-insn return relay    (bti c; B orig_target -> BTI-immune)
  */
 static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 				  const uintptr_t *hook_targets,
+				  const uintptr_t *orig_targets,
 				  const unsigned int *slot_counts,
 				  unsigned int slot_cnt,
-				  uintptr_t *veneer_addrs_out)
+				  uintptr_t *veneer_addrs_out,
+				  uintptr_t *relay_addrs_out)
 {
 	uintptr_t hyp_idmap_start = kallsyms_lookup_name("__hyp_idmap_text_start");
 	uintptr_t hyp_start = kallsyms_lookup_name("__hyp_text_start");
@@ -525,14 +537,17 @@ static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 	fv_veneer_slot_cnt = 0;
 	for (s = 0; s < slot_cnt; s++) {
 		uintptr_t slot_addr = 0;
+		uintptr_t relay_addr = 0;
 		uint32_t orig_fill = 0;
 		bool found = false;
-		void *addrs[FV_VENEER_INSNS];
-		uint32_t insns[FV_VENEER_INSNS];
+		void *addrs[FV_VENEER_SLOT_INSNS];
+		uint32_t insns[FV_VENEER_SLOT_INSNS];
+		uint32_t relay_b;
 		int ret;
 
 		veneer_addrs_out[s] = 0;
-		if (!hook_targets[s] || !slot_counts[s])
+		relay_addrs_out[s] = 0;
+		if (!hook_targets[s] || !orig_targets[s] || !slot_counts[s])
 			continue;
 
 		if (!found && fv_is_empty_symbol_gap(hyp_end, ctx->etext))
@@ -554,10 +569,27 @@ static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 			return -ENOSPC;
 		}
 
+		relay_addr = slot_addr + FV_VENEER_RELAY_OFF;
+		if (__builtin_labs((ptrdiff_t)orig_targets[s] -
+				   (ptrdiff_t)(relay_addr + sizeof(uint32_t))) >= FV_BL_MAX_DELTA) {
+			pr_err("return relay out of B range for hook %u\n", s);
+			fv_veneer_pool_unpatch();
+			return -ERANGE;
+		}
+		relay_b = aarch64_insn_gen_branch_imm(relay_addr + sizeof(uint32_t),
+						      orig_targets[s],
+						      AARCH64_INSN_BRANCH_NOLINK);
+		if (relay_b == AARCH64_BREAK_FAULT) {
+			fv_veneer_pool_unpatch();
+			return -EINVAL;
+		}
+
 		fv_arm64_build_veneer(insns, (uint64_t)hook_targets[s]);
-		for (i = 0; i < FV_VENEER_INSNS; i++)
+		insns[6] = FV_AARCH64_BTI_C;
+		insns[7] = relay_b;
+		for (i = 0; i < FV_VENEER_SLOT_INSNS; i++)
 			addrs[i] = (void *)(slot_addr + i * sizeof(uint32_t));
-		ret = aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_INSNS);
+		ret = aarch64_insn_patch_text(addrs, insns, (int)FV_VENEER_SLOT_INSNS);
 		if (ret) {
 			fv_veneer_pool_unpatch();
 			return ret;
@@ -567,10 +599,12 @@ static int fv_veneer_pool_install(const struct fv_text_ctx *ctx,
 		fv_veneer_slots_installed[fv_veneer_slot_cnt].orig_fill = orig_fill;
 		fv_veneer_slot_cnt++;
 		veneer_addrs_out[s] = slot_addr;
+		relay_addrs_out[s] = relay_addr;
 	}
 
 	WRITE_ONCE(fv_installed_veneers, fv_veneer_slot_cnt);
-	pr_info("installed %u scatter-allocated Tier-2 veneers\n", fv_veneer_slot_cnt);
+	pr_info("installed %u scatter-allocated Tier-2 veneers (with BTI-safe return relays)\n",
+		fv_veneer_slot_cnt);
 	return 0;
 }
 
@@ -881,7 +915,7 @@ static int fv_install_all_hooks(void)
 			.slot = FV_SLOT_DO_RMDIR,
 			.hook_bit = FV_HOOK_DO_RMDIR,
 			.required = false,
-			.check_putname = true,
+			.check_putname = (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)),
 			.sym_names = { "do_rmdir", NULL },
 			.orig_stub_addr = (uintptr_t)&fv_orig_do_rmdir,
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_rmdir,
@@ -920,6 +954,7 @@ static int fv_install_all_hooks(void)
 	uintptr_t resolved_cfi[FV_SLOT_COUNT] = { 0 };
 	uintptr_t hook_bodies[FV_SLOT_COUNT] = { 0 };
 	uintptr_t branch_targets[FV_SLOT_COUNT] = { 0 };
+	uintptr_t relay_addrs[FV_SLOT_COUNT] = { 0 };
 	unsigned int slot_counts[FV_SLOT_COUNT] = { 0 };
 	uintptr_t putname_cfi = kallsyms_lookup_name("putname.cfi_jt");
 	uintptr_t anchor = 0;
@@ -929,7 +964,7 @@ static int fv_install_all_hooks(void)
 	uint32_t mask = 0;
 	int ret;
 
-	/* Phase 1: resolve targets, unwrap .cfi_jt, detect putname ownership, patch orig stubs */
+	/* Phase 1: resolve targets, unwrap .cfi_jt, detect putname ownership */
 	for (s = 0; s < FV_SLOT_COUNT; s++) {
 		char cfi_buf[64];
 		const char *chosen = NULL;
@@ -947,7 +982,6 @@ static int fv_install_all_hooks(void)
 			if (specs[s].required) {
 				pr_err("required kernel symbol %s not found\n",
 				       specs[s].sym_names[0]);
-				fv_unpatch_all_orig_stubs();
 				return -ENOENT;
 			}
 			continue;
@@ -973,19 +1007,11 @@ static int fv_install_all_hooks(void)
 			pr_info("slot %s consumes_filename=%d (scanned=%d)\n",
 				chosen, fv_slot_consumes_filename[s] ? 1 : 0, scanned ? 1 : 0);
 		}
-
-		ret = fv_patch_orig_stub(specs[s].slot, specs[s].orig_stub_addr,
-					 resolved_syms[s]);
-		if (ret) {
-			fv_unpatch_all_orig_stubs();
-			return ret;
-		}
 	}
 
 	ret = fv_init_text_ctx(&tctx, anchor);
 	if (ret) {
 		pr_err("failed to determine kernel [_stext, _etext) bounds\n");
-		fv_unpatch_all_orig_stubs();
 		return ret;
 	}
 
@@ -1081,13 +1107,27 @@ static int fv_install_all_hooks(void)
 		return -ENOENT;
 	}
 
-	/* Phase 3: prepare Tier-1 direct or Tier-2 scatter-allocated veneer targets */
+	/* Check whether any active orig stub also exceeds +/-128MB (needs BTI-safe return relay) */
+	if (!need_veneer) {
+		for (s = 0; s < FV_SLOT_COUNT; s++) {
+			if (slot_counts[s] > 0 && resolved_syms[s]) {
+				uintptr_t orig_site = fv_unwrap_cfi_jt(specs[s].orig_stub_addr) +
+						      sizeof(uint32_t);
+				if (__builtin_labs((ptrdiff_t)resolved_syms[s] -
+						   (ptrdiff_t)orig_site) >= FV_BL_MAX_DELTA) {
+					need_veneer = true;
+					break;
+				}
+			}
+		}
+	}
+
+	/* Phase 3: prepare Tier-1 direct or Tier-2 scatter-allocated dual veneer+relay targets */
 	if (need_veneer) {
-		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
-					     FV_SLOT_COUNT, branch_targets);
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, resolved_syms, slot_counts,
+					     FV_SLOT_COUNT, branch_targets, relay_addrs);
 		if (ret) {
 			fv_site_cnt = 0;
-			fv_unpatch_all_orig_stubs();
 			return ret;
 		}
 		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
@@ -1097,15 +1137,41 @@ static int fv_install_all_hooks(void)
 		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_DIRECT);
 	}
 
-	/* Phase 4: atomically patch all discovered callsites in one batch */
-	ret = fv_apply_site_batch(branch_targets);
-	if (ret == -ERANGE && !need_veneer) {
-		ret = fv_veneer_pool_install(&tctx, hook_bodies, slot_counts,
-					     FV_SLOT_COUNT, branch_targets);
+	/* Phase 3.5: patch module-local fv_orig_* stubs (direct B or BTI-safe return relay) */
+	for (s = 0; s < FV_SLOT_COUNT; s++) {
+		if (!slot_counts[s] || !resolved_syms[s])
+			continue;
+		ret = fv_patch_orig_stub(specs[s].slot, specs[s].orig_stub_addr,
+					 resolved_syms[s], relay_addrs[s]);
 		if (ret) {
 			fv_site_cnt = 0;
 			fv_unpatch_all_orig_stubs();
+			fv_veneer_pool_unpatch();
 			return ret;
+		}
+	}
+
+	/* Phase 4: atomically patch all discovered callsites in one batch */
+	ret = fv_apply_site_batch(branch_targets);
+	if (ret == -ERANGE && !need_veneer) {
+		fv_unpatch_all_orig_stubs();
+		ret = fv_veneer_pool_install(&tctx, hook_bodies, resolved_syms, slot_counts,
+					     FV_SLOT_COUNT, branch_targets, relay_addrs);
+		if (ret) {
+			fv_site_cnt = 0;
+			return ret;
+		}
+		for (s = 0; s < FV_SLOT_COUNT; s++) {
+			if (!slot_counts[s] || !resolved_syms[s])
+				continue;
+			ret = fv_patch_orig_stub(specs[s].slot, specs[s].orig_stub_addr,
+						 resolved_syms[s], relay_addrs[s]);
+			if (ret) {
+				fv_site_cnt = 0;
+				fv_unpatch_all_orig_stubs();
+				fv_veneer_pool_unpatch();
+				return ret;
+			}
 		}
 		WRITE_ONCE(fv_backend_type, FV_BACKEND_RAW_VENEER);
 		ret = fv_apply_site_batch(branch_targets);
