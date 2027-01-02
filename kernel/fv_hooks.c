@@ -25,7 +25,7 @@
 /* Runtime-resolved putname() for consuming VFS mutation helpers (5.10 - 6.14) */
 static uintptr_t fv_putname_fn = 0;
 
-static __nocfi inline void fv_call_putname(struct filename *name)
+static __nocfi noinline void fv_call_putname(struct filename *name)
 {
 	if (fv_putname_fn && name && !IS_ERR(name))
 		((void (*)(struct filename *))fv_putname_fn)(name);
