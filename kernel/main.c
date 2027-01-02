@@ -4,9 +4,10 @@
  *
  * Binds at runtime to kshunt.ko via kallsyms_lookup_name("ksh_hub_api_v1")
  * with zero compile-time cross-module Module.symvers linkage:
- *  - Registers the 4 shared VFS hooks (iterate_dir, filename_lookup,
- *    do_filp_open, path_openat) through KShunt's priority-sorted RCU chain.
- *  - Attaches the 10 FuseVeil-exclusive hooks through KShunt's unified
+ *  - Registers the 6 shared VFS hooks (iterate_dir, user_path_at,
+ *    filename_lookup, do_filp_open, path_openat, vfs_getattr/vfs_getattr_nosec)
+ *    through KShunt's priority-sorted RCU chain (with ABI v2 fallback to 5 hooks).
+ *  - Attaches the 7 FuseVeil-exclusive hooks through KShunt's unified
  *    full-.text raw patcher and shared 32-slot Tier-2 BTI-safe veneer pool.
  *  - Acquires KShunt's pure-kernel isolatedProcess (90000..99999) host
  *    attribution service for seamless dirfd-pass isolation defense.
@@ -77,12 +78,6 @@ static bool fv_filter_do_renameat2(const char *sym, void *ctx)
 	       strstr(sym, "rename") != NULL;
 }
 
-static bool fv_filter_vfs_getattr(const char *sym, void *ctx)
-{
-	(void)ctx;
-	return sym && !strstarts(sym, "vfs_getattr") && strstr(sym, "stat") != NULL;
-}
-
 struct fv_raw_hook_spec {
 	enum fv_raw_slot_id slot;
 	uint32_t hook_bit;
@@ -139,7 +134,6 @@ static void fv_detach_all_hooks(void)
 
 	WRITE_ONCE(fv_active_hook_mask, 0);
 	WRITE_ONCE(fv_total_patched_callsites, 0);
-	WRITE_ONCE(fv_installed_veneers, 0);
 }
 
 static int fv_install_all_hooks(void)
@@ -215,46 +209,43 @@ static int fv_install_all_hooks(void)
 			.hook_fn_addr = (uintptr_t)&fv_hook_do_renameat2,
 			.filter = fv_filter_do_renameat2,
 		},
-		[FV_RAW_VFS_GETATTR] = {
-			.slot = FV_RAW_VFS_GETATTR,
-			.hook_bit = FV_HOOK_VFS_GETATTR,
-			.check_putname = false,
-			.name = "fv_vfs_getattr",
-			.sym_names = { "vfs_getattr", NULL },
-			.orig_stub_addr = (uintptr_t)&fv_orig_vfs_getattr,
-			.hook_fn_addr = (uintptr_t)&fv_hook_vfs_getattr,
-			.filter = fv_filter_vfs_getattr,
-		},
-		[FV_RAW_VFS_GETATTR_NOSEC] = {
-			.slot = FV_RAW_VFS_GETATTR_NOSEC,
-			.hook_bit = FV_HOOK_VFS_GETATTR_NOSEC,
-			.check_putname = false,
-			.name = "fv_vfs_getattr_nosec",
-			.sym_names = { "vfs_getattr_nosec", NULL },
-			.orig_stub_addr = (uintptr_t)&fv_orig_vfs_getattr_nosec,
-			.hook_fn_addr = (uintptr_t)&fv_hook_vfs_getattr_nosec,
-			.filter = fv_filter_vfs_getattr,
-		},
 	};
 
 	uint32_t mask = 0;
 	uint32_t total_sites = 0;
+	struct ksh_hub_stats kstats;
 	unsigned int s;
 	int ret;
 
-	/* 1. Register 5 shared VFS chain hooks with KShunt Hub v1.1.0+ (priority = 10) */
-	ret = ksh_api_vfs_register_ex(fv_ksh_api, &fv_vfs_ops,
-				      sizeof(fv_vfs_ops), &fv_vfs_handle);
-	if (ret) {
-		pr_err("KShunt vfs_register_ex failed: %d\n", ret);
-		return ret;
+	/* 1. Register shared VFS chain hooks with KShunt Hub (priority = 10) */
+	if (fv_ksh_api->abi_ver >= 3U) {
+		ret = ksh_api_vfs_register_ex(fv_ksh_api, &fv_vfs_ops,
+					      sizeof(fv_vfs_ops), &fv_vfs_handle);
+		if (ret) {
+			pr_err("KShunt vfs_register_ex failed: %d\n", ret);
+			return ret;
+		}
+		mask |= FV_HOOK_ITERATE_DIR | FV_HOOK_USER_PATH_AT |
+			FV_HOOK_FILENAME_LOOKUP | FV_HOOK_DO_FILP_OPEN |
+			FV_HOOK_PATH_OPENAT | FV_HOOK_VFS_GETATTR |
+			FV_HOOK_VFS_GETATTR_NOSEC;
+		total_sites += 6U;
+	} else {
+		ret = ksh_api_vfs_register_ex(fv_ksh_api, &fv_vfs_ops,
+					      KSH_VFS_OPS_V2_SIZE, &fv_vfs_handle);
+		if (ret) {
+			pr_err("KShunt vfs_register_ex (v2) failed: %d\n", ret);
+			return ret;
+		}
+		pr_warn("KShunt Hub abi_ver=%u < 3 (v1.2.0); skipping shared vfs_getattr st_nlink adjustment\n",
+			fv_ksh_api->abi_ver);
+		mask |= FV_HOOK_ITERATE_DIR | FV_HOOK_USER_PATH_AT |
+			FV_HOOK_FILENAME_LOOKUP | FV_HOOK_DO_FILP_OPEN |
+			FV_HOOK_PATH_OPENAT;
+		total_sites += 5U;
 	}
-	mask |= FV_HOOK_ITERATE_DIR | FV_HOOK_USER_PATH_AT |
-		FV_HOOK_FILENAME_LOOKUP | FV_HOOK_DO_FILP_OPEN |
-		FV_HOOK_PATH_OPENAT;
-	total_sites += 5U;
 
-	/* 2. Attach 9 FuseVeil-exclusive hooks via KShunt shared veneer/raw engine */
+	/* 2. Attach 7 FuseVeil-exclusive hooks via KShunt shared veneer/raw engine */
 	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
 		bool scanned_putname = false;
 		unsigned int patched = 0;
@@ -296,13 +287,21 @@ static int fv_install_all_hooks(void)
 	WRITE_ONCE(fv_backend_type, FV_BACKEND_KSHUNT);
 	WRITE_ONCE(fv_active_hook_mask, mask);
 	WRITE_ONCE(fv_total_patched_callsites, total_sites);
-	pr_info("active! backend=kshunt (hub_build=%u) hook_mask=0x%x sites=%u iso=%d\n",
-		fv_ksh_api->build_ver, mask, total_sites, fv_iso_acquired ? 1 : 0);
+	memset(&kstats, 0, sizeof(kstats));
+	kstats.struct_size = sizeof(kstats);
+	if (ksh_api_get_stats(fv_ksh_api, &kstats) != 0)
+		kstats.active_veneers = 0;
+	pr_info("active! backend=kshunt (abi=%u build=%u) hook_mask=0x%x sites=%u veneers=%u iso=%d\n",
+		fv_ksh_api->abi_ver, fv_ksh_api->build_ver, mask, total_sites,
+		kstats.active_veneers, fv_iso_acquired ? 1 : 0);
 	return 0;
 }
 
 static int __init fuseveil_init(void)
 {
+	const size_t min_api_size =
+		offsetof(struct ksh_hub_api, vfs_register_ex) +
+		sizeof(fv_ksh_api->vfs_register_ex);
 	int ret;
 
 	BUILD_BUG_ON(sizeof(FV_CTL_MAGIC_PATH) - 1 != FV_CTL_MAGIC_PATH_LEN);
@@ -313,7 +312,7 @@ static int __init fuseveil_init(void)
 		fv_boot_salt = (u64)ktime_get_ns() ^ 0x9e3779b97f4a7c15ULL;
 
 	fv_ksh_api = ksh_client_bind_auto(kallsyms_lookup_name_fn,
-					  KSH_HUB_ABI_VER, sizeof(*fv_ksh_api));
+					  2U, min_api_size);
 	if (!fv_ksh_api) {
 		pr_err("failed to bind KShunt Hub (%s); ensure kshunt.ko is loaded first\n",
 		       KSH_HUB_API_SYMBOL);

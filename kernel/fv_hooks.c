@@ -40,8 +40,6 @@ enum fv_raw_slot_id {
 	FV_RAW_DO_UNLINKAT,
 	FV_RAW_DO_RMDIR,
 	FV_RAW_DO_RENAMEAT2,
-	FV_RAW_VFS_GETATTR,
-	FV_RAW_VFS_GETATTR_NOSEC,
 	FV_RAW_SLOT_COUNT,
 };
 
@@ -54,18 +52,12 @@ KSH_DEFINE_ORIG_STUB(fv_orig_do_mknodat);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_unlinkat);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_rmdir);
 KSH_DEFINE_ORIG_STUB(fv_orig_do_renameat2);
-KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr);
-KSH_DEFINE_ORIG_STUB(fv_orig_vfs_getattr_nosec);
 
 extern long fv_orig_do_sys_open(int dfd, const char __user *filename,
 				int flags, umode_t mode);
 extern long fv_orig_do_sys_openat2(int dfd, const char __user *filename,
 				   struct open_how *how);
 extern int fv_orig_do_unlinkat(int dfd, struct filename *name);
-extern int fv_orig_vfs_getattr(const struct path *path, struct kstat *stat,
-			       u32 request_mask, unsigned int query_flags);
-extern int fv_orig_vfs_getattr_nosec(const struct path *path, struct kstat *stat,
-				     u32 request_mask, unsigned int query_flags);
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 14, 0)
 extern long fv_orig_do_mkdirat(int dfd, const char __user *pathname, umode_t mode);
@@ -1368,6 +1360,16 @@ static noinline void fv_vfs_path_openat_cleanup(void *priv)
 	kfree(priv);
 }
 
+static noinline void fv_adjust_dir_nlink(const struct path *path,
+					 struct kstat *stat, u32 request_mask);
+
+static int fv_vfs_getattr_post(struct ksh_getattr_ctx *ctx)
+{
+	if (ctx->orig_ret == 0)
+		fv_adjust_dir_nlink(ctx->path, ctx->stat, ctx->request_mask);
+	return KSH_ACT_CONTINUE;
+}
+
 static const struct ksh_vfs_ops fv_vfs_ops = {
 	.name = "fuseveil",
 	.priority = 10,
@@ -1386,6 +1388,9 @@ static const struct ksh_vfs_ops fv_vfs_ops = {
 	.user_path_pre = fv_vfs_user_path_pre,
 	.user_path_post = fv_vfs_user_path_post,
 	.user_path_cleanup = fv_vfs_user_path_cleanup,
+	.getattr_pre = NULL,
+	.getattr_post = fv_vfs_getattr_post,
+	.getattr_cleanup = NULL,
 };
 
 /* =========================================================================
@@ -1741,8 +1746,9 @@ FV_HOOK_NO_TAIL int fv_hook_do_rmdir(int dfd, struct filename *name)
 #endif
 
 /* =========================================================================
- * Hook 9: vfs_getattr() - keep parent directory st_nlink consistent with
- *         filtered readdir DT_DIR count (closes st_nlink - 2 side-channel)
+ * Shared VFS Chain Hook 6 helper: vfs_getattr / vfs_getattr_nosec -
+ * keep parent directory st_nlink consistent with filtered readdir DT_DIR
+ * count (closes st_nlink - 2 side-channel)
  * ========================================================================= */
 
 struct fv_nlink_ctx {
@@ -1871,48 +1877,6 @@ static noinline void fv_adjust_dir_nlink(const struct path *path,
 	}
 
 	kfree(pbuf);
-}
-
-static int fv_hook_vfs_getattr_impl(const struct path *path, struct kstat *stat,
-				    u32 request_mask, unsigned int query_flags)
-{
-	int ret = fv_orig_vfs_getattr(path, stat, request_mask, query_flags);
-
-	if (ret == 0)
-		fv_adjust_dir_nlink(path, stat, request_mask);
-	return ret;
-}
-
-FV_HOOK_NO_TAIL int fv_hook_vfs_getattr(const struct path *path, struct kstat *stat,
-					u32 request_mask, unsigned int query_flags)
-{
-	int ret;
-
-	fv_inflight_enter(FV_RAW_VFS_GETATTR);
-	ret = fv_hook_vfs_getattr_impl(path, stat, request_mask, query_flags);
-	fv_inflight_exit(FV_RAW_VFS_GETATTR);
-	return ret;
-}
-
-static int fv_hook_vfs_getattr_nosec_impl(const struct path *path, struct kstat *stat,
-					  u32 request_mask, unsigned int query_flags)
-{
-	int ret = fv_orig_vfs_getattr_nosec(path, stat, request_mask, query_flags);
-
-	if (ret == 0)
-		fv_adjust_dir_nlink(path, stat, request_mask);
-	return ret;
-}
-
-FV_HOOK_NO_TAIL int fv_hook_vfs_getattr_nosec(const struct path *path, struct kstat *stat,
-					      u32 request_mask, unsigned int query_flags)
-{
-	int ret;
-
-	fv_inflight_enter(FV_RAW_VFS_GETATTR_NOSEC);
-	ret = fv_hook_vfs_getattr_nosec_impl(path, stat, request_mask, query_flags);
-	fv_inflight_exit(FV_RAW_VFS_GETATTR_NOSEC);
-	return ret;
 }
 
 #endif /* _FV_HOOKS_C */

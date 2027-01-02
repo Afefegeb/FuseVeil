@@ -35,7 +35,6 @@ static atomic64_t fv_stat_unicode_guard = ATOMIC64_INIT(0);
 static uint32_t fv_backend_type = FV_BACKEND_NONE;
 static uint32_t fv_active_hook_mask = 0;
 static uint32_t fv_total_patched_callsites = 0;
-static uint32_t fv_installed_veneers = 0;
 static u64 fv_boot_salt = 0;
 
 static void fv_policy_free_rcu(struct rcu_head *head)
@@ -233,13 +232,17 @@ static int fv_ctl_get_status(struct fv_ctl_msg *msg)
 {
 	struct fv_status_info info;
 	struct fv_policy_rcu *pol;
+	struct ksh_hub_stats kstats;
 
 	memset(&info, 0, sizeof(info));
 	info.proto_version = FV_PROTO_VERSION;
 	info.backend = READ_ONCE(fv_backend_type);
 	info.hook_mask = READ_ONCE(fv_active_hook_mask);
 	info.patched_callsites = READ_ONCE(fv_total_patched_callsites);
-	info.veneer_slots = READ_ONCE(fv_installed_veneers);
+	memset(&kstats, 0, sizeof(kstats));
+	kstats.struct_size = sizeof(kstats);
+	if (fv_ksh_api && ksh_api_get_stats(fv_ksh_api, &kstats) == 0)
+		info.veneer_slots = kstats.active_veneers;
 	info.hits_lookup = (uint64_t)atomic64_read(&fv_stat_lookup);
 	info.hits_open = (uint64_t)atomic64_read(&fv_stat_open);
 	info.hits_readdir = (uint64_t)atomic64_read(&fv_stat_readdir);

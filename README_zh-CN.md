@@ -12,7 +12,7 @@ FuseVeil 在 Linux 内核 VFS 层按调用者 UID 实施 `/storage/emulated/<use
 - **基于 [KShunt](https://github.com/Afefegeb/KShunt) 共享内核底座（单包内置，零额外生态依赖）**：
   - 发行版单包已内置多 KMI `kshunt.ko`，无需用户手动安装额外底座模块；多模块并存时开机通过文件锁自动优选加载最高版本 `kshunt.ko`（全系统仅加载一次）。
   - 采用运行时 `kallsyms` 无链接发现（`ksh_hub_api_v1`），彻底免疫跨 `.ko` `CONFIG_MODVERSIONS` CRC 失配；全链路 `__nocfi` 包装兼容 Clang CFI / kCFI，32B 双用途跳板（前向跳板 + `bti c; B` 返回中继）全面兼容硬件 BTI 与 `±128MB` 以外模块区。
-  - 5 个重叠 VFS 钩子（`iterate_dir`、`user_path_at`、`filename_lookup`、`do_filp_open`、`path_openat`）通过 KShunt 优先级 RCU 链统一复用，独享钩子共享全局 32 槽 Veneer 池，并内置 `.boot_guard` 防循环重启熔断与 4 阶段 per-CPU `inflight` 安全热卸载/热重载。
+  - 6 个重叠 VFS 钩子（`iterate_dir`、`user_path_at`、`filename_lookup`、`do_filp_open`、`path_openat`、`vfs_getattr`/`vfs_getattr_nosec`）通过 KShunt 优先级 RCU 链统一复用，独享钩子共享全局 32 槽 Veneer 池，并内置 `.boot_guard` 防循环重启熔断与 4 阶段 per-CPU `inflight` 安全热卸载/热重载。
 - **纯内核 `isolatedProcess`（`90000..99999`）宿主归属**：
   - 通过 KShunt 内核态 Zygote 旁听与 VMA 补扫服务，自动将隔离进程映射回宿主 `appId`，即使单装 FuseVeil 也能有效堵住宿主传递 `dirfd` 给隔离进程绕过存储隐藏的缺口。
 - **灵活的路径可见性策略**：

@@ -12,7 +12,7 @@ It enforces per-UID visibility rules for `/storage/emulated/<user>` and public `
 - **Powered by [KShunt](https://github.com/Afefegeb/KShunt) (bundled single-ZIP, zero extra dependencies)**:
   - Ships prebuilt multi-KMI `kshunt.ko` inside the standalone `FuseVeil` module ZIP — no third hub ZIP required.
   - Runtime `kallsyms` binding (`ksh_hub_api_v1`) with zero compile-time `Module.symvers` / `CONFIG_MODVERSIONS` coupling and full Clang CFI / kCFI (`__nocfi`) + hardware BTI (`32B` dual forward-veneer + `bti c; B` return relay) safety.
-  - Multiplexes overlapping VFS hooks (`iterate_dir`, `user_path_at`, `filename_lookup`, `do_filp_open`, `path_openat`) via KShunt's priority-sorted RCU chain, with unified 32-slot Tier-2 veneer pooling, serialized boot loading (`flock` + highest-version hub selection), anti-bootloop `.boot_guard` protection, and 4-stage safe hot `rmmod` / hot-reload.
+  - Multiplexes overlapping VFS hooks (`iterate_dir`, `user_path_at`, `filename_lookup`, `do_filp_open`, `path_openat`, `vfs_getattr`/`vfs_getattr_nosec`) via KShunt's priority-sorted RCU chain, with unified 32-slot Tier-2 veneer pooling, serialized boot loading (`flock` + highest-version hub selection), anti-bootloop `.boot_guard` protection, and 4-stage safe hot `rmmod` / hot-reload.
 - **Pure-kernel `isolatedProcess` (`90000..99999`) host attribution**:
   - Automatically attributes isolated child processes back to their host `appId` via KShunt's kernel-side Zygote stream + VMA attribution service, closing host-to-isolated `dirfd` storage-hiding bypasses even when installed standalone.
 - **Flexible path visibility policy**:
