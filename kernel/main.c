@@ -7,8 +7,10 @@
  *  - Registers the 6 shared VFS hooks (iterate_dir, user_path_at,
  *    filename_lookup, do_filp_open, path_openat, vfs_getattr/vfs_getattr_nosec)
  *    through KShunt's priority-sorted RCU chain (with ABI v2 fallback to 5 hooks).
- *  - Attaches the 7 FuseVeil-exclusive hooks through KShunt's unified
- *    full-.text raw patcher and shared 32-slot Tier-2 BTI-safe veneer pool.
+ *  - Registers do_sys_open / do_sys_openat2 via KShunt v2.0.0 generic dynamic
+ *    symbol chains (priority = 10, with automatic ABI v2/v3 raw-hook fallback).
+ *  - Attaches the 5 FuseVeil-exclusive mutation hooks through KShunt's unified
+ *    full-.text raw patcher and shared 64-slot Tier-2 BTI-safe veneer pool.
  *  - Acquires KShunt's pure-kernel isolatedProcess (90000..99999) host
  *    attribution service for seamless dirfd-pass isolation defense.
  *
@@ -37,6 +39,7 @@ MODULE_PARM_DESC(kallsyms_lookup_name_fn, "Optional kallsyms_lookup_name address
  * ========================================================================= */
 
 static void *fv_vfs_handle;
+static void *fv_chain_handles[FV_CHAIN_SLOT_COUNT];
 static void *fv_raw_handles[FV_RAW_SLOT_COUNT];
 
 static bool fv_filter_do_sys_open(const char *sym, void *ctx)
@@ -124,6 +127,13 @@ static void fv_detach_all_hooks(void)
 			ksh_api_raw_detach_hook(fv_ksh_api, fv_raw_handles[s],
 						fv_raw_inflight[s]);
 			fv_raw_handles[s] = NULL;
+		}
+	}
+
+	for (s = 0; s < FV_CHAIN_SLOT_COUNT; s++) {
+		if (fv_chain_handles[s]) {
+			ksh_api_chain_unregister(fv_ksh_api, fv_chain_handles[s]);
+			fv_chain_handles[s] = NULL;
 		}
 	}
 
@@ -245,43 +255,83 @@ static int fv_install_all_hooks(void)
 		total_sites += 5U;
 	}
 
-	/* 2. Attach 7 FuseVeil-exclusive hooks via KShunt shared veneer/raw engine */
-	for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
-		bool scanned_putname = false;
-		unsigned int patched = 0;
-		struct ksh_raw_hook_desc desc = {
-			.name = specs[s].name,
-			.sym_names = { specs[s].sym_names[0], specs[s].sym_names[1] },
-			.orig_stub_addr = specs[s].orig_stub_addr,
-			.hook_fn_addr = specs[s].hook_fn_addr,
-			.caller_filter = specs[s].filter,
-			.filter_ctx = NULL,
-			.allow_b_and_bl = true,
-			.check_putname_consumer = specs[s].check_putname,
-			.consumes_filename_out = &scanned_putname,
-			.patched_cnt_out = &patched,
+	/*
+	 * 2. Register do_sys_open / do_sys_openat2 via KShunt v2.0.0 generic
+	 *    dynamic symbol chains (priority = 10) so sibling leaves such as
+	 *    fgetpriority can share them without callsite conflict. Fall back
+	 *    to exclusive raw_attach_hook on older ABI v2/v3 hubs (-EOPNOTSUPP).
+	 */
+	{
+		static const uint32_t chain_bits[FV_CHAIN_SLOT_COUNT] = {
+			[FV_CHAIN_DO_SYS_OPEN] = FV_HOOK_DO_SYS_OPEN,
+			[FV_CHAIN_DO_SYS_OPENAT2] = FV_HOOK_DO_SYS_OPENAT2,
 		};
+		bool open_use_raw[FV_CHAIN_SLOT_COUNT] = { false, false };
 
-		ret = ksh_api_raw_attach_hook(fv_ksh_api, &desc, &fv_raw_handles[s]);
-		if (ret == -ENOENT) {
-			/* Optional hook absent or fully ThinLTO-inlined on this KMI */
-			continue;
-		}
-		if (ret) {
-			pr_err("KShunt raw_attach_hook '%s' failed: %d\n", specs[s].name, ret);
-			fv_detach_all_hooks();
-			return ret;
+		for (s = 0; s < FV_CHAIN_SLOT_COUNT; s++) {
+			ret = ksh_api_chain_register(fv_ksh_api, &fv_chain_open_ops[s],
+						     KSH_CHAIN_OPS_V4_SIZE,
+						     &fv_chain_handles[s]);
+			if (ret == 0) {
+				mask |= chain_bits[s];
+				total_sites += 1U;
+			} else if (ret == -ENOENT) {
+				/* Optional open helper absent or fully inlined */
+				continue;
+			} else if (ret == -EOPNOTSUPP) {
+				open_use_raw[s] = true;
+			} else {
+				pr_err("KShunt chain_register '%s' failed: %d\n",
+				       fv_chain_open_ops[s].sym_names[0], ret);
+				fv_detach_all_hooks();
+				return ret;
+			}
 		}
 
-		if (specs[s].check_putname) {
+		/* 3. Attach remaining exclusive raw hooks via KShunt raw engine */
+		for (s = 0; s < FV_RAW_SLOT_COUNT; s++) {
+			bool scanned_putname = false;
+			unsigned int patched = 0;
+			struct ksh_raw_hook_desc desc = {
+				.name = specs[s].name,
+				.sym_names = { specs[s].sym_names[0], specs[s].sym_names[1] },
+				.orig_stub_addr = specs[s].orig_stub_addr,
+				.hook_fn_addr = specs[s].hook_fn_addr,
+				.caller_filter = specs[s].filter,
+				.filter_ctx = NULL,
+				.allow_b_and_bl = true,
+				.check_putname_consumer = specs[s].check_putname,
+				.consumes_filename_out = &scanned_putname,
+				.patched_cnt_out = &patched,
+			};
+
+			if (s == FV_RAW_DO_SYS_OPEN && !open_use_raw[FV_CHAIN_DO_SYS_OPEN])
+				continue;
+			if (s == FV_RAW_DO_SYS_OPENAT2 && !open_use_raw[FV_CHAIN_DO_SYS_OPENAT2])
+				continue;
+
+			ret = ksh_api_raw_attach_hook(fv_ksh_api, &desc, &fv_raw_handles[s]);
+			if (ret == -ENOENT) {
+				/* Optional hook absent or fully ThinLTO-inlined on this KMI */
+				continue;
+			}
+			if (ret) {
+				pr_err("KShunt raw_attach_hook '%s' failed: %d\n",
+				       specs[s].name, ret);
+				fv_detach_all_hooks();
+				return ret;
+			}
+
+			if (specs[s].check_putname) {
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 15, 0)
-			fv_slot_consumes_filename[s] = true;
+				fv_slot_consumes_filename[s] = true;
 #else
-			fv_slot_consumes_filename[s] = scanned_putname;
+				fv_slot_consumes_filename[s] = scanned_putname;
 #endif
+			}
+			mask |= specs[s].hook_bit;
+			total_sites += patched;
 		}
-		mask |= specs[s].hook_bit;
-		total_sites += patched;
 	}
 
 	WRITE_ONCE(fv_backend_type, FV_BACKEND_KSHUNT);
