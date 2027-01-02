@@ -753,6 +753,44 @@ static noinline int fv_copy_user_path(const char __user *upath, char *kbuf, size
 	return 0;
 }
 
+static inline bool fv_buf_has_ignorable(const char *s, size_t len)
+{
+	size_t i = 0;
+
+	while (i < len) {
+		if ((uint8_t)s[i] < 0x80U) {
+			i++;
+			continue;
+		}
+		{
+			uint32_t cp = 0;
+			size_t w = 0;
+
+			if (fv_decode_utf8_cp((const uint8_t *)s, len, i, &cp, &w)) {
+				if (fv_is_default_ignorable_cp(cp))
+					return true;
+				i += w;
+			} else {
+				i++;
+			}
+		}
+	}
+	return false;
+}
+
+static inline bool fv_is_truncate_syscall(void)
+{
+	struct pt_regs *regs = task_pt_regs(current);
+
+	if (!regs || !user_mode(regs))
+		return false;
+#ifdef CONFIG_COMPAT
+	if (is_compat_task())
+		return regs->syscallno == 92 || regs->syscallno == 193;
+#endif
+	return regs->syscallno == 45;
+}
+
 static noinline bool fv_user_path_maybe_non_ascii(const char __user *upath)
 {
 	char tmp[128];
@@ -764,9 +802,14 @@ static noinline bool fv_user_path_maybe_non_ascii(const char __user *upath)
 	if (n <= 0)
 		return false;
 	tmp[n] = '\0';
-	if (fv_str_has_non_ascii(tmp))
+	if (fv_buf_has_ignorable(tmp, (size_t)n))
 		return true;
-	return n >= (long)(sizeof(tmp) - 1);
+	/*
+	 * For strings truncated at 127B, only escalate to a full PATH_MAX read
+	 * if the prefix actually looks like a path (contains '/'), avoiding
+	 * redundant reads on long random/binary probe buffers.
+	 */
+	return n >= (long)(sizeof(tmp) - 1) && memchr(tmp, '/', (size_t)n) != NULL;
 }
 
 /* =========================================================================
@@ -803,7 +846,9 @@ static int fv_vfs_user_path_pre(struct ksh_user_path_ctx *ctx)
 	if (likely(interest == 0))
 		return KSH_ACT_CONTINUE;
 
-	if (interest == 1 && !fv_user_path_maybe_non_ascii(ctx->upath))
+	/* Unruled apps (UNICODE_ANDROID_GUARD only) never need pre-read on truncate(45) */
+	if (interest == 1 && (fv_is_truncate_syscall() ||
+			      !fv_user_path_maybe_non_ascii(ctx->upath)))
 		return KSH_ACT_CONTINUE;
 
 	if (ctx->upath) {
@@ -814,12 +859,12 @@ static int fv_vfs_user_path_pre(struct ksh_user_path_ctx *ctx)
 		}
 	}
 
-	if (interest == 1 && (!kbuf || !fv_str_has_non_ascii(kbuf))) {
+	if (interest == 1 && (!kbuf || !fv_buf_has_ignorable(kbuf, strlen(kbuf)))) {
 		kfree(kbuf);
 		return KSH_ACT_CONTINUE;
 	}
 
-	if (kbuf && (interest == 2 || fv_str_has_non_ascii(kbuf))) {
+	if (kbuf && (interest == 2 || fv_buf_has_ignorable(kbuf, strlen(kbuf)))) {
 		enum fv_match_result pre = fv_classify_raw_at_masked(uid, ctx->dfd, kbuf);
 
 		if (pre == FV_MATCH_UNICODE_GUARD) {
@@ -990,7 +1035,7 @@ static noinline long fv_open_user_precheck(uint32_t uid, int interest, bool mut_
 		return 0;
 	}
 
-	if (interest == 1 && !fv_str_has_non_ascii(kbuf)) {
+	if (interest == 1 && !fv_buf_has_ignorable(kbuf, strlen(kbuf))) {
 		kfree(kbuf);
 		return 0;
 	}

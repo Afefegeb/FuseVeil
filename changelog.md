@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.2.1 (versionCode 12)
+
+### 中文说明
+> **升级提示**：本次更新升级内置共享内核底座至 **[KShunt](https://github.com/Afefegeb/KShunt) `v2.0.0`**（ABI `v4` / build `200`）。由于**软重启不会卸载已加载到内存中的 `kshunt.ko`**，更新后请执行**完整重启（硬重启）**以激活全部新底座修复与零阻塞热卸载能力（兼容热覆盖旧版 ABI v2/v3 底座自动回退，但新底座修复需硬重启或临时 Root 依次 `rmmod fuseveil fgetpriority kshunt` 重载后生效）。
+
+- **修复高版本设备（`android16-6.12` / Android 17）懒分配匿名页与重复读取侧信道误报**：
+  - 将 `kernel/fv_hooks.c` 中全部用户态路径读取切换为 KShunt `v2.0.0` 零缺页原语 `ksh_strncpy_from_user_nofault()`（`pagefault_disable()` 保护），彻底消除抢读未驻留懒分配匿名页导致的 `mincore()` 翻转侧信道；
+  - 对未配置规则的普通应用（`interest == 1`）在 `user_path_at` 入口直接跳过 `syscall 45`（`__NR_truncate`），并将快路径判定收窄为仅对真实 `Default_Ignorable` 码点或含 `/` 的超长路径升级读取，消除普通中文路径与随机二进制探针引发的多重读取及 `kmalloc`/`kern_path` 时延毛刺。
+- **根治阻塞型 `open()`（如高通 `port-bridge` / `fifo_open`）导致的热 `rmmod` 永久卡死**：
+  - 配合 KShunt `v2.0.0` 的 Split Pre/Post `node->inflight` 与 `1→0` 有界非阻塞回收，全面消除 `user_path_at`、`path_openat`、`do_sys_open`、`do_sys_openat2` 跨 `orig_fn()` 的 `priv` 持有，即使系统存在永久阻塞在字符设备或 FIFO 上的进程，叶子模块热更新/热卸载依然毫秒级排空。
+- **迁移 `do_sys_open` / `do_sys_openat2` 至 KShunt `v2.0.0` 通用动态符号链（`priority = 10`）**：
+  - 释放 2 个独占 raw hook（仅余 5 个写操作独占钩子），支持与姊妹项目 **[fgetpriority](https://github.com/Afefegeb/fgetpriority)**（`priority = 20`）零冲突共享 `do_sys_open` / `do_sys_openat2`（解决 `android13-5.15` ThinLTO 内联 `do_filp_open` 后的协同拦截）；遇到旧版 ABI v2/v3 底座自动无缝回退。
+- **5.15 ThinLTO `/storage/emulated/0` `st_nlink` 缩减透明补齐**：
+  - 随 KShunt `v2.0.0` 在 `KSH_VFS_GETATTR` 内置的 `vfs_statx + security_inode_getattr` 兜底自动生效，无需额外配置。
+- **底座扩容**：随 KShunt `v2.0.0` 获得 64 槽共享 Veneer 池与动态链容量扩展（全 8 路 GKI `5.10–6.18` QEMU 真核 CI 验证通过）。
+
+### English
+> **Upgrade Note**: This release upgrades the bundled **[KShunt](https://github.com/Afefegeb/KShunt)** hub to **`v2.0.0`** (ABI `v4` / build `200`). Because a **soft reboot does not unload an in-RAM `kshunt.ko`**, please perform a **full reboot (hard reboot)** after updating to activate all hub fixes and non-blocking hot-reload (graceful fallback on ABI v2/v3 hubs is preserved until reboot).
+
+- **Fixed Lazy-Page & Multi-Read False Positives on Android 16/17 (`6.12` / `6.18`)**:
+  - Replaced all userspace path reads in `kernel/fv_hooks.c` with KShunt `v2.0.0`'s zero-fault `ksh_strncpy_from_user_nofault()`, keeping untouched lazy-allocated anonymous pages unmapped (`mincore() == 0`);
+  - Skipped `syscall 45` (`__NR_truncate`) on unruled apps (`interest == 1`) in `fv_vfs_user_path_pre` and narrowed the 127B fast filter to genuine `Default_Ignorable` code points or path-like strings containing `/`, eliminating redundant reads and timing jitter on CJK paths and binary probes.
+- **Fixed `rmmod` Hang Caused by Blocking `open()` Daemons (e.g. Qualcomm `port-bridge` / `fifo_open`)**:
+  - Paired with KShunt `v2.0.0` split pre/post `node->inflight` and non-blocking `1→0` deferred detach by keeping `ctx->priv` / `f->priv == NULL` across all `user_path_at`, `path_openat`, `do_sys_open`, and `do_sys_openat2` calls.
+- **Migrated `do_sys_open` / `do_sys_openat2` onto KShunt `v2.0.0` Generic Dynamic Symbol Chains (`priority = 10`)**:
+  - Frees 2 exclusive raw hooks (leaving only 5 mutation hooks) so sibling modules like **[fgetpriority](https://github.com/Afefegeb/fgetpriority)** (`priority = 20`) can share `do_sys_open*` cleanly on ThinLTO kernels, with automatic raw-hook fallback on ABI v2/v3 hubs.
+- **Transparent `st_nlink` Fix on `5.15` ThinLTO & 64-Slot Veneer Pool**:
+  - Inherits KShunt `v2.0.0`'s `vfs_statx` fallback in `KSH_VFS_GETATTR`, 64-slot shared veneer pool, and dynamic chain scaling (8-KMI `5.10–6.18` QEMU verified).
+
 ## v0.2.0 (versionCode 11)
 
 ### 中文说明

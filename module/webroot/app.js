@@ -400,8 +400,8 @@ function demoExec(cmd) {
     return {
       errno: 0,
       stdout: JSON.stringify({
-        version: 'v0.2.0',
-        versionCode: '11',
+        version: 'v0.2.1',
+        versionCode: '12',
         kernel: '5.15.167-android13-8-gki (Demo)',
         device: 'Android Device',
         android: 'Android 15 (API 35)',
@@ -889,8 +889,8 @@ function renderHome() {
     hero.classList.add('healthy');
     title.textContent = t('home_working');
     summary.textContent = isZh
-      ? `${env ? env.version : 'v0.2.0'} · 已生效 ${st.rule_count} 个应用规则`
-      : `${env ? env.version : 'v0.2.0'} · ${st.rule_count} app rules active`;
+      ? `${env ? env.version : 'v0.2.1'} · 已生效 ${st.rule_count} 个应用规则`
+      : `${env ? env.version : 'v0.2.1'} · ${st.rule_count} app rules active`;
     badge.textContent = st.backend.toUpperCase();
     badge.className = 'status-tag primary';
     toggle.checked = true;
