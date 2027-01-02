@@ -205,6 +205,12 @@ jobs:
           path: module/${{ steps.zip.outputs.ZIP_NAME }}
           if-no-files-found: error
 
+      - name: Extract release notes
+        if: steps.zip.outputs.SHOULD_RELEASE == 'true'
+        run: |
+          awk '/^## /{if(++n==2)exit} n==1{print}' changelog.md > /tmp/release_notes.md
+          ls -lh /tmp/release_notes.md
+
       - name: Publish GitHub Release
         if: steps.zip.outputs.SHOULD_RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -212,5 +218,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           name: ${{ steps.zip.outputs.RELEASE_TAG }}
           tag_name: ${{ steps.zip.outputs.RELEASE_TAG }}
+          body_path: /tmp/release_notes.md
           files: |
             module/${{ steps.zip.outputs.ZIP_NAME }}

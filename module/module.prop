@@ -1,6 +1,6 @@
 id=fuseveil
 name=FuseVeil
-version=v0.1.9
-versionCode=10
+version=v0.2.0
+versionCode=11
 author=FuseVeil Contributors
 description=Kernel-level VFS/FUSE storage visibility engine for Android 12+ GKI (ARM64 5.10-6.18). UI & policy model inspired by XiaoTong6666/FuseHide (Apache-2.0).
